@@ -903,6 +903,7 @@ def build_join_summary_blocks(join_result: dict, total: int, target: str) -> lis
     rows = [
         ("✅ Joined",        join_result["joined"],  "success", "join_view:joined"),
         ("🔄 Already Member",join_result["already"], "primary", "join_view:already"),
+        ("📨 Request Sent",  join_result["request_sent"], "primary", "join_view:request_sent"),
         ("❌ Failed",        join_result["failed"],  "danger",  "join_view:failed"),
         ("👥 Total Accounts",total,                  "primary", "join_view:total"),
     ]
@@ -1262,7 +1263,7 @@ async def _run_join_task(
         if cancel_event.is_set():
             raise asyncio.CancelledError("User requested stop")
         now = time.time()
-        done = r["joined"] + r["already"] + r["failed"]
+        done = r["joined"] + r["already"] + r.get("request_sent", 0) + r["failed"]
         if now - last["t"] >= 1 or done >= total:
             last["t"] = now
             progress_html = (
@@ -1272,6 +1273,7 @@ async def _run_join_task(
                 "<tr><th>RESULT</th><th>COUNT</th></tr>"
                 f"<tr><td>✅ Joined</td><td><b>{r['joined']}</b></td></tr>"
                 f"<tr><td>🔄 Already Member</td><td><b>{r['already']}</b></td></tr>"
+                f"<tr><td>📨 Request Sent</td><td><b>{r.get('request_sent', 0)}</b></td></tr>"
                 f"<tr><td>❌ Failed</td><td><b>{r['failed']}</b></td></tr>"
                 f"<tr><td>📊 Done</td><td><b>{done} / {total}</b></td></tr>"
                 "</table>"
@@ -1297,7 +1299,7 @@ async def _run_join_task(
         join_result = await mass_join(sessions, target, progress_cb=cb)
     except asyncio.CancelledError:
         stopped = True
-        join_result = {"joined": 0, "already": 0, "failed": 0, "joined_ids": [], "already_ids": [], "failed_ids_arr": []}
+        join_result = {"joined": 0, "already": 0, "request_sent": 0, "failed": 0, "joined_ids": [], "already_ids": [], "request_sent_ids": [], "failed_ids_arr": []}
     finally:
         _unregister_task(uid, msg_id)
 
@@ -1312,9 +1314,10 @@ async def _run_join_task(
     all_phones = [s.get("phone", "?") for s in sessions]
     ctx.application.bot_data[f"join:{chat_id}:{msg_id}"] = {
         "owner_id": uid, "target": target, "total": total,
-        "counts": {k: join_result[k] for k in ("joined", "already", "failed")},
+        "counts": {k: join_result[k] for k in ("joined", "already", "request_sent", "failed")},
         "joined": join_result.get("joined_ids", []),
         "already": join_result.get("already_ids", []),
+        "request_sent": join_result.get("request_sent_ids", []),
         "failed": join_result.get("failed_ids_arr", []),
         "total_list": all_phones,
     }
@@ -1329,6 +1332,7 @@ async def _run_join_task(
             "<tr><th>RESULT</th><th>COUNT</th></tr>"
             f"<tr><td>✅ Joined</td><td><b>{join_result['joined']}</b></td></tr>"
             f"<tr><td>🔄 Already Member</td><td><b>{join_result['already']}</b></td></tr>"
+            f"<tr><td>📨 Request Sent</td><td><b>{join_result.get('request_sent', 0)}</b></td></tr>"
             f"<tr><td>❌ Failed</td><td><b>{join_result['failed']}</b></td></tr>"
             f"<tr><td>👥 Total Accounts</td><td><b>{total}</b></td></tr>"
             "</table><footer>Join operation finished.</footer>"
@@ -2192,6 +2196,7 @@ async def button_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         titles = {
             "joined":  "✅ JOINED ACCOUNTS",
             "already": "🔄 ALREADY MEMBER",
+            "request_sent": "📨 JOIN REQUEST SENT",
             "failed":  "❌ FAILED ACCOUNTS",
             "total":   "👥 ALL ACCOUNTS",
         }
