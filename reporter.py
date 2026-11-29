@@ -2,7 +2,7 @@ import asyncio
 import re
 import logging
 from telethon.tl.functions.account import ReportPeerRequest
-from telethon.tl.functions.messages import ReportRequest, CheckChatInviteRequest
+from telethon.tl.functions.messages import ReportRequest, CheckChatInviteRequest, DeleteChatUserRequest
 from telethon.tl.functions.channels import JoinChannelRequest, LeaveChannelRequest
 from telethon.tl.functions.messages import ImportChatInviteRequest as TelethonImportInvite
 from telethon.errors import (
@@ -20,7 +20,7 @@ from telethon.tl.types import (
     InputReportReasonCopyright, InputReportReasonOther,
     InputReportReasonFake, InputReportReasonIllegalDrugs,
     InputReportReasonPersonalDetails, PeerChannel,
-    ChatInviteAlready, ChatInvitePeek,
+    ChatInviteAlready, ChatInvitePeek, Chat, Channel, InputUserSelf,
 )
 from session_manager import mark_expired
 
@@ -469,10 +469,47 @@ async def mass_join(sessions: list[dict], target: str, progress_cb=None) -> dict
     return results
 
 
+# ── Leave helpers ──────────────────────────────────────────────
+async def _telethon_leave_entity(client, entity):
+    """Leave either a channel/supergroup or a basic group."""
+    if isinstance(entity, Channel):
+        await client(LeaveChannelRequest(entity))
+    elif isinstance(entity, Chat):
+        await client(DeleteChatUserRequest(chat_id=entity.id, user_id=InputUserSelf()))
+    else:
+        raise TypeError(f"Unsupported Telegram chat type: {type(entity).__name__}")
+
+
+async def _pyrogram_leave_invite_chat(client, invite_chat):
+    """Leave a private invite chat using its raw peer data."""
+    from pyrogram.raw.functions.channels import LeaveChannel as PyroLeaveChannel
+    from pyrogram.raw.functions.messages import DeleteChatUser as PyroDeleteChatUser
+    from pyrogram.raw.types import (
+        Channel as PyroRawChannel,
+        Chat as PyroRawChat,
+        InputChannel as PyroInputChannel,
+        InputUserSelf as PyroInputUserSelf,
+    )
+
+    if isinstance(invite_chat, PyroRawChannel):
+        await client.invoke(PyroLeaveChannel(
+            channel=PyroInputChannel(
+                channel_id=invite_chat.id,
+                access_hash=invite_chat.access_hash,
+            )
+        ))
+    elif isinstance(invite_chat, PyroRawChat):
+        await client.invoke(PyroDeleteChatUser(
+            chat_id=invite_chat.id,
+            user_id=PyroInputUserSelf(),
+        ))
+    else:
+        raise TypeError(f"Unsupported Pyrogram invite chat type: {type(invite_chat).__name__}")
+
+
 # ── mass_leave ────────────────────────────────────────────────
 async def mass_leave(sessions: list[dict], target: str, progress_cb=None) -> dict:
     from session_manager import build_client
-    from pyrogram import Client as PyroClient
     from pyrogram.errors import (
         UserNotParticipant as PyroNotParticipant,
         AuthKeyUnregistered as PyroAuthKey,
@@ -480,6 +517,7 @@ async def mass_leave(sessions: list[dict], target: str, progress_cb=None) -> dic
         SessionRevoked      as PyroSessionRevoked,
     )
     from pyrogram.raw.functions.messages import CheckChatInvite as PyroCheckInvite
+    from pyrogram.raw.types import ChatInviteAlready as PyroInviteAlready
 
     results = {
         "leaved": 0, "no_member": 0, "failed": 0,
@@ -507,51 +545,28 @@ async def mass_leave(sessions: list[dict], target: str, progress_cb=None) -> dic
                 await mark_expired(phone)
                 results["failed"] += 1
                 results["failed_ids"].append(phone)
-                if progress_cb:
-                    await progress_cb(results)
                 return
 
             try:
                 if is_pyro:
-                    # ── Pyrogram leave ─────────────────────────────
                     if _is_invite:
-                        # Private group/channel:
-                        # Use raw CheckChatInvite to find out if member,
-                        # then leave by integer chat ID.
-                        from pyrogram.raw.types import ChatInviteAlready as PyroInviteAlready
-                        invite_info = await client.invoke(
-                            PyroCheckInvite(hash=_invite_hash)
-                        )
-                        if isinstance(invite_info, PyroInviteAlready):
-                            # User is a member — chat.id is the peer id
-                            chat_id = invite_info.chat.id
-                            await client.leave_chat(chat_id)
-                        else:
-                            # Not a member
-                            raise PyroNotParticipant
+                        invite_info = await client.invoke(PyroCheckInvite(hash=_invite_hash))
+                        if not isinstance(invite_info, PyroInviteAlready):
+                            raise PyroNotParticipant()
+                        await _pyrogram_leave_invite_chat(client, invite_info.chat)
                     else:
-                        # Public group/channel
+                        # Pyrogram handles public @username and numeric chat IDs.
                         await client.leave_chat(_pub_target)
-                    results["leaved"] += 1
-                    results["leaved_ids"].append(phone)
-
                 else:
-                    # ── Telethon leave ─────────────────────────────
                     if _is_invite:
-                        # Import the private invite to obtain its chat entity.
-                        # If already joined, resolve the existing membership.
-                        try:
-                            updates = await client(TelethonImportInvite(hash=_invite_hash))
-                            entity = updates.chats[0]
-                        except TelethonAlreadyParticipant:
-                            entity = await _telethon_resolve_invite(client, _invite_hash)
-                        await client(LeaveChannelRequest(entity))
+                        # Check only; never import the invite while leaving.
+                        entity = await _telethon_resolve_invite(client, _invite_hash)
                     else:
-                        # Public group/channel
                         entity = await _telethon_get_entity(client, _pub_target)
-                        await client(LeaveChannelRequest(entity))
-                    results["leaved"] += 1
-                    results["leaved_ids"].append(phone)
+                    await _telethon_leave_entity(client, entity)
+
+                results["leaved"] += 1
+                results["leaved_ids"].append(phone)
 
             except (TelethonNotParticipant, PyroNotParticipant):
                 results["no_member"] += 1
@@ -566,7 +581,13 @@ async def mass_leave(sessions: list[dict], target: str, progress_cb=None) -> dic
                 results["failed_ids"].append(phone)
             except Exception as e:
                 err_low = str(e).lower()
-                if "not" in err_low and ("member" in err_low or "participant" in err_low):
+                error_name = type(e).__name__.lower()
+                if (
+                    "not participant" in err_low
+                    or "not a member" in err_low
+                    or "user_not_participant" in err_low
+                    or error_name in ("usernotparticipant", "usernotparticipanterror")
+                ):
                     results["no_member"] += 1
                     results["no_member_ids"].append(phone)
                 else:
