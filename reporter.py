@@ -3,7 +3,7 @@ import re
 import logging
 from telethon.tl.functions.account import ReportPeerRequest
 from telethon.tl.functions.messages import ReportRequest, CheckChatInviteRequest, DeleteChatUserRequest
-from telethon.tl.functions.channels import JoinChannelRequest, LeaveChannelRequest
+from telethon.tl.functions.channels import JoinChannelRequest, LeaveChannelRequest, GetParticipantRequest
 from telethon.tl.functions.messages import ImportChatInviteRequest as TelethonImportInvite
 from telethon.errors import (
     UserAlreadyParticipantError as TelethonAlreadyParticipant,
@@ -20,7 +20,7 @@ from telethon.tl.types import (
     InputReportReasonCopyright, InputReportReasonOther,
     InputReportReasonFake, InputReportReasonIllegalDrugs,
     InputReportReasonPersonalDetails, PeerChannel,
-    ChatInviteAlready, ChatInvitePeek, Chat, Channel, InputUserSelf, InputChannel,
+    ChatInviteAlready, ChatInvitePeek, Chat, Channel, InputUserSelf, InputChannel, InputPeerSelf,
 )
 from session_manager import mark_expired
 
@@ -380,6 +380,7 @@ async def mass_join(sessions: list[dict], target: str, progress_cb=None) -> dict
     from pyrogram import Client as PyroClient
     from pyrogram.errors import (
         UserAlreadyParticipant as PyroAlreadyParticipant,
+        UserNotParticipant    as PyroNotParticipant,
         AuthKeyUnregistered   as PyroAuthKey,
         UserDeactivated       as PyroDeactivated,
         SessionRevoked        as PyroSessionRevoked,
@@ -426,7 +427,18 @@ async def mass_join(sessions: list[dict], target: str, progress_cb=None) -> dict
                         # join_chat(hash) is unreliable — raw API is the correct way
                         await client.invoke(PyroImportChatInvite(hash=_invite_hash))
                     else:
-                        # Public group/channel: @username or numeric ID
+                        # Check membership first; public join APIs can return
+                        # different results/errors across group and channel types.
+                        try:
+                            me = await client.get_me()
+                            await client.get_chat_member(_pub_target, me.id)
+                            results["already"] += 1
+                            results["already_ids"].append(phone)
+                            return
+                        except PyroNotParticipant:
+                            pass
+                        except Exception:
+                            pass
                         await client.join_chat(_pub_target)
                 else:
                     # ── Telethon ────────────────────────────────────
@@ -434,8 +446,21 @@ async def mass_join(sessions: list[dict], target: str, progress_cb=None) -> dict
                         # Private group/channel: ImportChatInviteRequest(hash)
                         await client(TelethonImportInvite(hash=_invite_hash))
                     else:
-                        # Public group/channel: resolve entity first
+                        # Check membership first, matching the private-invite
+                        # path's explicit membership detection.
                         entity = await _telethon_get_entity(client, _pub_target)
+                        try:
+                            await client(GetParticipantRequest(
+                                channel=entity,
+                                participant=InputPeerSelf(),
+                            ))
+                            results["already"] += 1
+                            results["already_ids"].append(phone)
+                            return
+                        except TelethonNotParticipant:
+                            pass
+                        except Exception:
+                            pass
                         await client(JoinChannelRequest(entity))
 
                 results["joined"] += 1
