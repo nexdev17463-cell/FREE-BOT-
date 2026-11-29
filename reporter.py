@@ -11,6 +11,7 @@ from telethon.errors import (
     FloodWaitError, UserDeactivatedError,
     AuthKeyUnregisteredError, SessionRevokedError,
     InviteHashExpiredError, InviteHashInvalidError,
+    InviteRequestSentError as TelethonInviteRequestSent,
     ChannelPrivateError,
 )
 from telethon.tl.types import (
@@ -106,17 +107,17 @@ def is_invite_link(target: str) -> bool:
     """True for t.me/+ and t.me/joinchat/ links (private group/channel)."""
     t = target.strip()
     return (
-        bool(re.match(r"https?://t\.me/\+[a-zA-Z0-9_-]+", t))
-        or bool(re.match(r"https?://t\.me/joinchat/[a-zA-Z0-9_-]+", t))
+        bool(re.match(r"(?:https?://)?(?:www\.)?t\.me/\+[a-zA-Z0-9_-]+", t))
+        or bool(re.match(r"(?:https?://)?(?:www\.)?t\.me/joinchat/[a-zA-Z0-9_-]+", t))
     )
 
 
 def extract_invite_hash(target: str) -> str:
     """Extract the raw hash from a private invite link."""
-    m = re.match(r"https?://t\.me/\+([a-zA-Z0-9_-]+)", target.strip())
+    m = re.match(r"(?:https?://)?(?:www\.)?t\.me/\+([a-zA-Z0-9_-]+)", target.strip())
     if m:
         return m.group(1)
-    m = re.match(r"https?://t\.me/joinchat/([a-zA-Z0-9_-]+)", target.strip())
+    m = re.match(r"(?:https?://)?(?:www\.)?t\.me/joinchat/([a-zA-Z0-9_-]+)", target.strip())
     if m:
         return m.group(1)
     return target.strip().lstrip("+")
@@ -360,8 +361,8 @@ async def mass_join(sessions: list[dict], target: str, progress_cb=None) -> dict
     from pyrogram.raw.functions.messages import ImportChatInvite as PyroImportChatInvite
 
     results = {
-        "joined": 0, "already": 0, "failed": 0,
-        "joined_ids": [], "already_ids": [], "failed_ids_arr": [],
+        "joined": 0, "already": 0, "request_sent": 0, "failed": 0,
+        "joined_ids": [], "already_ids": [], "request_sent_ids": [], "failed_ids_arr": [],
     }
 
     _is_invite   = is_invite_link(target)
@@ -415,6 +416,9 @@ async def mass_join(sessions: list[dict], target: str, progress_cb=None) -> dict
             except (TelethonAlreadyParticipant, PyroAlreadyParticipant):
                 results["already"] += 1
                 results["already_ids"].append(phone)
+            except TelethonInviteRequestSent:
+                results["request_sent"] += 1
+                results["request_sent_ids"].append(phone)
             except (PyroInviteHashExpired, PyroInviteHashInvalid,
                     InviteHashExpiredError, InviteHashInvalidError):
                 results["failed"] += 1
@@ -527,9 +531,13 @@ async def mass_leave(sessions: list[dict], target: str, progress_cb=None) -> dic
                 else:
                     # ── Telethon leave ─────────────────────────────
                     if _is_invite:
-                        # Private group/channel:
-                        # CheckChatInviteRequest tells us if we're a member
-                        entity = await _telethon_resolve_invite(client, _invite_hash)
+                        # Import the private invite to obtain its chat entity.
+                        # If already joined, resolve the existing membership.
+                        try:
+                            updates = await client(TelethonImportInvite(hash=_invite_hash))
+                            entity = updates.chats[0]
+                        except TelethonAlreadyParticipant:
+                            entity = await _telethon_resolve_invite(client, _invite_hash)
                         await client(LeaveChannelRequest(entity))
                     else:
                         # Public group/channel
