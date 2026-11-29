@@ -20,7 +20,7 @@ from telethon.tl.types import (
     InputReportReasonCopyright, InputReportReasonOther,
     InputReportReasonFake, InputReportReasonIllegalDrugs,
     InputReportReasonPersonalDetails, PeerChannel,
-    ChatInviteAlready, ChatInvitePeek, Chat, Channel, InputUserSelf,
+    ChatInviteAlready, ChatInvitePeek, Chat, Channel, InputUserSelf, InputChannel,
 )
 from session_manager import mark_expired
 
@@ -446,7 +446,10 @@ async def mass_join(sessions: list[dict], target: str, progress_cb=None) -> dict
                     or "already a participant" in err_low
                     or "already participant" in err_low
                     or "already a member" in err_low
+                    or "already joined" in err_low
                     or "user_already_participant" in err_low
+                    or "user_already_participant_error" in err_low
+                    or "have already joined" in err_low
                 ):
                     results["already"] += 1
                     results["already_ids"].append(phone)
@@ -479,7 +482,11 @@ async def mass_join(sessions: list[dict], target: str, progress_cb=None) -> dict
 async def _telethon_leave_entity(client, entity):
     """Leave either a channel/supergroup or a basic group."""
     if isinstance(entity, Channel):
-        await client(LeaveChannelRequest(entity))
+        # Use the explicit InputChannel form so Telethon does not need to
+        # re-resolve the entity while executing the leave request.
+        await client(LeaveChannelRequest(
+            InputChannel(channel_id=entity.id, access_hash=entity.access_hash)
+        ))
     elif isinstance(entity, Chat):
         await client(DeleteChatUserRequest(chat_id=entity.id, user_id=InputUserSelf()))
     else:
@@ -498,17 +505,36 @@ async def _pyrogram_leave_invite_chat(client, invite_chat):
     )
 
     if isinstance(invite_chat, PyroRawChannel):
-        await client.invoke(PyroLeaveChannel(
-            channel=PyroInputChannel(
-                channel_id=invite_chat.id,
-                access_hash=invite_chat.access_hash,
-            )
-        ))
+        try:
+            await client.invoke(PyroLeaveChannel(
+                channel=PyroInputChannel(
+                    channel_id=invite_chat.id,
+                    access_hash=invite_chat.access_hash,
+                )
+            ))
+            return
+        except Exception as raw_error:
+            # Fall back to Pyrogram's high-level leave method if the raw
+            # peer request is rejected by a library/version-specific wrapper.
+            chat_id = int(f"-100{invite_chat.id}")
+            try:
+                await client.leave_chat(chat_id)
+                return
+            except Exception:
+                raise raw_error
     elif isinstance(invite_chat, PyroRawChat):
-        await client.invoke(PyroDeleteChatUser(
-            chat_id=invite_chat.id,
-            user_id=PyroInputUserSelf(),
-        ))
+        try:
+            await client.invoke(PyroDeleteChatUser(
+                chat_id=invite_chat.id,
+                user_id=PyroInputUserSelf(),
+            ))
+            return
+        except Exception as raw_error:
+            try:
+                await client.leave_chat(-invite_chat.id)
+                return
+            except Exception:
+                raise raw_error
     else:
         raise TypeError(f"Unsupported Pyrogram invite chat type: {type(invite_chat).__name__}")
 
