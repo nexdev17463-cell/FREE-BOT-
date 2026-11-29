@@ -433,8 +433,15 @@ async def mass_join(sessions: list[dict], target: str, progress_cb=None) -> dict
                 results["failed"] += 1
                 results["failed_ids_arr"].append(phone)
             except Exception as e:
+                # Pyrogram surfaces INVITE_REQUEST_SENT as an RPC error class;
+                # Telethon is handled explicitly above. Keep this fallback
+                # before the already-member check so it can never be miscounted.
+                error_name = type(e).__name__.lower()
                 err_low = str(e).lower()
-                if "already" in err_low or "participant" in err_low:
+                if error_name in ("inviterequestsent", "inviterequestsenterror") or "invite_request_sent" in err_low:
+                    results["request_sent"] += 1
+                    results["request_sent_ids"].append(phone)
+                elif error_name in ("useralreadyparticipant", "useralreadyparticipanterror") or "already a participant" in err_low or "user_already_participant" in err_low:
                     results["already"] += 1
                     results["already_ids"].append(phone)
                 else:
