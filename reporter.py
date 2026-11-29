@@ -176,10 +176,10 @@ async def _telethon_resolve_invite(client, invite_hash: str):
     or raises TelethonNotParticipant if they are not.
     """
     info = await client(CheckChatInviteRequest(hash=invite_hash))
-    if isinstance(info, (ChatInviteAlready, ChatInvitePeek)):
-        # User is a member — info.chat holds the channel/group object
+    if isinstance(info, ChatInviteAlready):
+        # Only ChatInviteAlready confirms current membership.
         return info.chat
-    # info is ChatInvite — user is NOT a member
+    # ChatInvite and ChatInvitePeek do not confirm membership.
     raise TelethonNotParticipant(request=None)
 
 
@@ -441,7 +441,13 @@ async def mass_join(sessions: list[dict], target: str, progress_cb=None) -> dict
                 if error_name in ("inviterequestsent", "inviterequestsenterror") or "invite_request_sent" in err_low:
                     results["request_sent"] += 1
                     results["request_sent_ids"].append(phone)
-                elif error_name in ("useralreadyparticipant", "useralreadyparticipanterror") or "already a participant" in err_low or "user_already_participant" in err_low:
+                elif (
+                    error_name in ("useralreadyparticipant", "useralreadyparticipanterror")
+                    or "already a participant" in err_low
+                    or "already participant" in err_low
+                    or "already a member" in err_low
+                    or "user_already_participant" in err_low
+                ):
                     results["already"] += 1
                     results["already_ids"].append(phone)
                 else:
