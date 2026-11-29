@@ -123,6 +123,34 @@ def extract_invite_hash(target: str) -> str:
     return target.strip().lstrip("+")
 
 
+def _is_already_member_error(error: Exception) -> bool:
+    """Normalize already-member errors across Pyrogram/Telethon versions."""
+    names = {cls.__name__.lower() for cls in type(error).__mro__}
+    if names.intersection({
+        "useralreadyparticipant",
+        "useralreadyparticipanterror",
+    }):
+        return True
+
+    values = (
+        str(error),
+        getattr(error, "MESSAGE", ""),
+        getattr(error, "message", ""),
+        getattr(error, "ID", ""),
+        getattr(error, "name", ""),
+    )
+    text = " ".join(str(value) for value in values if value).lower()
+    compact = re.sub(r"[^a-z0-9]+", "_", text)
+    return any(token in compact for token in (
+        "user_already_participant",
+        "already_a_participant",
+        "already_participant",
+        "already_a_member",
+        "already_joined",
+        "have_already_joined",
+    ))
+
+
 def normalize_public_target(target: str) -> str:
     """
     Convert any public-group/channel target to the canonical form
@@ -441,16 +469,7 @@ async def mass_join(sessions: list[dict], target: str, progress_cb=None) -> dict
                 if error_name in ("inviterequestsent", "inviterequestsenterror") or "invite_request_sent" in err_low:
                     results["request_sent"] += 1
                     results["request_sent_ids"].append(phone)
-                elif (
-                    error_name in ("useralreadyparticipant", "useralreadyparticipanterror")
-                    or "already a participant" in err_low
-                    or "already participant" in err_low
-                    or "already a member" in err_low
-                    or "already joined" in err_low
-                    or "user_already_participant" in err_low
-                    or "user_already_participant_error" in err_low
-                    or "have already joined" in err_low
-                ):
+                elif _is_already_member_error(e):
                     results["already"] += 1
                     results["already_ids"].append(phone)
                 else:
