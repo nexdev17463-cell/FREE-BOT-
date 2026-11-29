@@ -2,7 +2,7 @@ import asyncio
 import re
 import logging
 from telethon.tl.functions.account import ReportPeerRequest
-from telethon.tl.functions.messages import ReportRequest
+from telethon.tl.functions.messages import ReportRequest, CheckChatInviteRequest
 from telethon.tl.functions.channels import JoinChannelRequest, LeaveChannelRequest
 from telethon.tl.functions.messages import ImportChatInviteRequest as TelethonImportInvite
 from telethon.errors import (
@@ -19,12 +19,13 @@ from telethon.tl.types import (
     InputReportReasonCopyright, InputReportReasonOther,
     InputReportReasonFake, InputReportReasonIllegalDrugs,
     InputReportReasonPersonalDetails, PeerChannel,
+    ChatInviteAlready, ChatInvitePeek,
 )
 from session_manager import mark_expired
 
 logger = logging.getLogger(__name__)
 
-# Telethon reason map
+# ── Telethon reason map ─────────────────────────────────────────────
 TELETHON_REASON_MAP = {
     "1":  InputReportReasonSpam(),
     "2a": InputReportReasonChildAbuse(), "2b": InputReportReasonChildAbuse(),
@@ -48,7 +49,7 @@ TELETHON_REASON_MAP = {
     "10": InputReportReasonOther(),
 }
 
-# Pyrogram reason map
+
 def get_pyro_reason(reason_key: str):
     from pyrogram.raw.types import (
         InputReportReasonSpam as PyroSpam,
@@ -85,11 +86,13 @@ def get_pyro_reason(reason_key: str):
     }
     return pyro_map.get(reason_key, PyroSpam())
 
+
 SESSION_ERRORS = (UserDeactivatedError, AuthKeyUnregisteredError, SessionRevokedError)
 
 
+# ── Link helpers ─────────────────────────────────────────────────────
 def parse_message_link(target: str):
-    # Private FIRST — avoids 'c' being captured as username
+    """Return (chat_id, message_id) if target is a message link, else (None, None)."""
     m = re.match(r"https?://t\.me/c/(\d+)/(\d+)", target)
     if m:
         return int("-100" + m.group(1)), int(m.group(2))
@@ -100,57 +103,48 @@ def parse_message_link(target: str):
 
 
 def is_invite_link(target: str) -> bool:
-    return bool(re.match(r"https?://t\.me/\+[a-zA-Z0-9_-]+", target)) or \
-           bool(re.match(r"https?://t\.me/joinchat/[a-zA-Z0-9_-]+", target))
+    """True for t.me/+ and t.me/joinchat/ links (private group/channel)."""
+    t = target.strip()
+    return (
+        bool(re.match(r"https?://t\.me/\+[a-zA-Z0-9_-]+", t))
+        or bool(re.match(r"https?://t\.me/joinchat/[a-zA-Z0-9_-]+", t))
+    )
 
 
 def extract_invite_hash(target: str) -> str:
-    m = re.match(r"https?://t\.me/\+([a-zA-Z0-9_-]+)", target)
+    """Extract the raw hash from a private invite link."""
+    m = re.match(r"https?://t\.me/\+([a-zA-Z0-9_-]+)", target.strip())
     if m:
         return m.group(1)
-    m = re.match(r"https?://t\.me/joinchat/([a-zA-Z0-9_-]+)", target)
+    m = re.match(r"https?://t\.me/joinchat/([a-zA-Z0-9_-]+)", target.strip())
     if m:
         return m.group(1)
-    return target.lstrip("+")
+    return target.strip().lstrip("+")
 
 
-def normalize_join_target(target: str) -> str:
+def normalize_public_target(target: str) -> str:
     """
-    Normalize a join target to the form Pyrogram/Telethon expects.
-
-    Returns:
-        - For invite links  : the raw invite hash string (e.g. "AbCdEfGh")
-        - For URLs          : the @username extracted (e.g. "@durov")
-        - For @username     : unchanged (e.g. "@telegram")
-        - For plain username: adds @ prefix (e.g. "@durov")
-        - For numeric ID    : string of the int (e.g. "-1001234567890")
-        - Otherwise         : original string
+    Convert any public-group/channel target to the canonical form
+    expected by Pyrogram/Telethon:
+      https://t.me/username  →  @username
+      @username              →  @username  (unchanged)
+      username               →  @username
+      -1001234567890         →  -1001234567890  (numeric, unchanged)
+    Only call this for NON-invite targets.
     """
     t = target.strip()
-
-    # Invite link
-    if is_invite_link(t):
-        return extract_invite_hash(t)
-
-    # https://t.me/username  (not a message link, not invite)
+    # https://t.me/username  (may also have a trailing /msgid we ignore here)
     m = re.match(r"https?://t\.me/([a-zA-Z0-9_]{5,})", t)
     if m:
-        uname = m.group(1)
-        if uname.lower() not in ("joinchat",):
-            return "@" + uname
-
-    # Already @username
+        slug = m.group(1)
+        if slug.lower() not in ("joinchat",):
+            return "@" + slug
     if t.startswith("@"):
         return t
-
-    # Pure numeric (chat ID)
     if re.match(r"^-?\d+$", t):
         return t
-
-    # Plain word that looks like a username
     if re.match(r"^[a-zA-Z][a-zA-Z0-9_]{4,}$", t):
         return "@" + t
-
     return t
 
 
@@ -174,8 +168,23 @@ async def _telethon_get_entity(client, chat_id):
     raise ValueError(f"Cannot resolve entity: {chat_id}")
 
 
+async def _telethon_resolve_invite(client, invite_hash: str):
+    """
+    Resolve a private invite hash to a Telethon entity.
+    Returns the chat entity if the user is already a member,
+    or raises TelethonNotParticipant if they are not.
+    """
+    info = await client(CheckChatInviteRequest(hash=invite_hash))
+    if isinstance(info, (ChatInviteAlready, ChatInvitePeek)):
+        # User is a member — info.chat holds the channel/group object
+        return info.chat
+    # info is ChatInvite — user is NOT a member
+    raise TelethonNotParticipant(request=None)
+
+
 # ── Telethon report ────────────────────────────────────────────────
-async def _report_telethon(client, target: str, reason_key: str, report_message: str) -> tuple[bool, str]:
+async def _report_telethon(client, target: str, reason_key: str,
+                           report_message: str) -> tuple[bool, str]:
     reason = TELETHON_REASON_MAP.get(reason_key, InputReportReasonSpam())
     try:
         chat_id, msg_id = parse_message_link(target)
@@ -203,48 +212,33 @@ async def _report_telethon(client, target: str, reason_key: str, report_message:
 
 
 # ── Pyrogram report ────────────────────────────────────────────────
-async def _report_pyrogram(client, target: str, reason_key: str, report_message: str) -> tuple[bool, str]:
+async def _report_pyrogram(client, target: str, reason_key: str,
+                           report_message: str) -> tuple[bool, str]:
     from pyrogram.raw.functions.account import ReportPeer
     from pyrogram.raw.functions.messages import Report as ReportMsg
     from pyrogram.errors import FloodWait, AuthKeyUnregistered, UserDeactivated, SessionRevoked
     try:
         reason = get_pyro_reason(reason_key)
         chat_id, msg_id = parse_message_link(target)
-
         if chat_id is not None:
             try:
                 peer = await client.resolve_peer(chat_id)
             except Exception:
-                try:
-                    await client.get_dialogs()
-                    peer = await client.resolve_peer(chat_id)
-                except Exception as e:
-                    return False, f"entity_error: {e}"
-
+                await client.get_dialogs()
+                peer = await client.resolve_peer(chat_id)
             result = await client.invoke(ReportMsg(
-                peer=peer,
-                id=[msg_id],
-                reason=reason,
-                message=report_message,
+                peer=peer, id=[msg_id], reason=reason, message=report_message,
             ))
         else:
             try:
                 peer = await client.resolve_peer(target)
             except Exception:
-                try:
-                    await client.get_dialogs()
-                    peer = await client.resolve_peer(target)
-                except Exception as e:
-                    return False, f"entity_error: {e}"
-
+                await client.get_dialogs()
+                peer = await client.resolve_peer(target)
             result = await client.invoke(ReportPeer(
-                peer=peer,
-                reason=reason,
-                message=report_message,
+                peer=peer, reason=reason, message=report_message,
             ))
-
         return (True, "") if result else (False, "rejected_by_telegram")
-
     except (AuthKeyUnregistered, UserDeactivated, SessionRevoked) as e:
         raise ConnectionError("session_expired") from e
     except FloodWait as e:
@@ -257,8 +251,8 @@ async def _report_pyrogram(client, target: str, reason_key: str, report_message:
         return False, f"{type(e).__name__}: {e}"
 
 
-# ── Unified report_once ────────────────────────────────────────────────
-async def report_once(client, target: str, reason_key: str, report_message: str) -> tuple[bool, str]:
+async def report_once(client, target: str, reason_key: str,
+                      report_message: str) -> tuple[bool, str]:
     from pyrogram import Client as PyroClient
     if isinstance(client, PyroClient):
         return await _report_pyrogram(client, target, reason_key, report_message)
@@ -275,7 +269,6 @@ async def mass_report(
     progress_cb=None,
 ) -> dict:
     from session_manager import build_client
-    from pyrogram import Client as PyroClient
 
     results = {
         "success": 0, "failed": 0, "expired": 0,
@@ -292,12 +285,10 @@ async def mass_report(
             client = await build_client(sdata)
             if is_pyro:
                 await client.start()
-                me = await client.get_me()
-                authorized = me is not None
+                authorized = await client.get_me() is not None
             else:
                 await client.connect()
                 authorized = await client.is_user_authorized()
-
             if not authorized:
                 await mark_expired(phone)
                 results["expired"] += 1
@@ -305,7 +296,6 @@ async def mass_report(
                 if progress_cb:
                     await progress_cb(results)
                 return
-
             phone_success = False
             for _ in range(count_per_id):
                 try:
@@ -326,17 +316,15 @@ async def mass_report(
                     if progress_cb:
                         await progress_cb(results)
                 await asyncio.sleep(1)
-
             if phone_success:
                 if phone not in results["success_ids"]:
                     results["success_ids"].append(phone)
             else:
                 if phone not in results["failed_ids_arr"] and phone not in results["expired_ids_arr"]:
                     results["failed_ids_arr"].append(phone)
-
         except Exception as e:
             err = f"{type(e).__name__}: {e}"
-            logger.error(f"worker failed [{phone}]: {err}")
+            logger.error(f"report worker [{phone}]: {err}")
             results["failed"] += count_per_id
             results["failed_ids_arr"].append(phone)
             if err not in results["errors"]:
@@ -363,26 +351,25 @@ async def mass_join(sessions: list[dict], target: str, progress_cb=None) -> dict
     from pyrogram import Client as PyroClient
     from pyrogram.errors import (
         UserAlreadyParticipant as PyroAlreadyParticipant,
-        AuthKeyUnregistered as PyroAuthKeyUnregistered,
-        UserDeactivated as PyroUserDeactivated,
-        SessionRevoked as PyroSessionRevoked,
-        InviteHashExpired as PyroInviteHashExpired,
-        InviteHashInvalid as PyroInviteHashInvalid,
+        AuthKeyUnregistered   as PyroAuthKey,
+        UserDeactivated       as PyroDeactivated,
+        SessionRevoked        as PyroSessionRevoked,
+        InviteHashExpired     as PyroInviteHashExpired,
+        InviteHashInvalid     as PyroInviteHashInvalid,
     )
+    from pyrogram.raw.functions.messages import ImportChatInvite as PyroImportChatInvite
 
     results = {
         "joined": 0, "already": 0, "failed": 0,
         "joined_ids": [], "already_ids": [], "failed_ids_arr": [],
     }
 
-    # Determine once whether target is an invite link
-    _is_invite = is_invite_link(target)
+    _is_invite   = is_invite_link(target)
     _invite_hash = extract_invite_hash(target) if _is_invite else None
-    # Normalized non-invite target for Pyrogram/Telethon
-    _norm_target = normalize_join_target(target)
+    _pub_target  = normalize_public_target(target) if not _is_invite else None
 
     async def worker(sdata: dict):
-        phone = sdata["phone"]
+        phone  = sdata["phone"]
         client = None
         is_pyro = sdata.get("client_type", "telethon") == "pyrogram"
         try:
@@ -404,24 +391,22 @@ async def mass_join(sessions: list[dict], target: str, progress_cb=None) -> dict
 
             try:
                 if is_pyro:
-                    # ── Pyrogram join ────────────────────────────────
+                    # ── Pyrogram ────────────────────────────────────
                     if _is_invite:
-                        # join_chat with the hash string directly
-                        await client.join_chat(_invite_hash)
+                        # Private group/channel: use raw ImportChatInvite API
+                        # join_chat(hash) is unreliable — raw API is the correct way
+                        await client.invoke(PyroImportChatInvite(hash=_invite_hash))
                     else:
-                        # _norm_target is @username or numeric id string
-                        await client.join_chat(_norm_target)
+                        # Public group/channel: @username or numeric ID
+                        await client.join_chat(_pub_target)
                 else:
-                    # ── Telethon join ────────────────────────────────
+                    # ── Telethon ────────────────────────────────────
                     if _is_invite:
-                        await client(TelethonImportInvite(_invite_hash))
+                        # Private group/channel: ImportChatInviteRequest(hash)
+                        await client(TelethonImportInvite(hash=_invite_hash))
                     else:
-                        # Must resolve entity first; JoinChannelRequest needs InputChannel
-                        try:
-                            entity = await _telethon_get_entity(client, _norm_target)
-                        except Exception:
-                            # Fallback: try raw target string
-                            entity = await _telethon_get_entity(client, target)
+                        # Public group/channel: resolve entity first
+                        entity = await _telethon_get_entity(client, _pub_target)
                         await client(JoinChannelRequest(entity))
 
                 results["joined"] += 1
@@ -434,11 +419,8 @@ async def mass_join(sessions: list[dict], target: str, progress_cb=None) -> dict
                     InviteHashExpiredError, InviteHashInvalidError):
                 results["failed"] += 1
                 results["failed_ids_arr"].append(phone)
-                logger.warning(f"join [{phone}]: invite hash expired/invalid")
-            except (TelethonAlreadyParticipant,):
-                results["already"] += 1
-                results["already_ids"].append(phone)
-            except (PyroAuthKeyUnregistered, PyroUserDeactivated, PyroSessionRevoked):
+                logger.warning(f"join [{phone}]: invite hash expired or invalid")
+            except (PyroAuthKey, PyroDeactivated, PyroSessionRevoked):
                 await mark_expired(phone)
                 results["failed"] += 1
                 results["failed_ids_arr"].append(phone)
@@ -482,30 +464,30 @@ async def mass_leave(sessions: list[dict], target: str, progress_cb=None) -> dic
     from pyrogram import Client as PyroClient
     from pyrogram.errors import (
         UserNotParticipant as PyroNotParticipant,
-        AuthKeyUnregistered as PyroAuthKeyUnregistered,
-        UserDeactivated as PyroUserDeactivated,
-        SessionRevoked as PyroSessionRevoked,
+        AuthKeyUnregistered as PyroAuthKey,
+        UserDeactivated     as PyroDeactivated,
+        SessionRevoked      as PyroSessionRevoked,
     )
+    from pyrogram.raw.functions.messages import CheckChatInvite as PyroCheckInvite
 
     results = {
         "leaved": 0, "no_member": 0, "failed": 0,
         "leaved_ids": [], "no_member_ids": [], "failed_ids": [],
     }
 
-    _is_invite = is_invite_link(target)
+    _is_invite   = is_invite_link(target)
     _invite_hash = extract_invite_hash(target) if _is_invite else None
-    _norm_target = normalize_join_target(target)
+    _pub_target  = normalize_public_target(target) if not _is_invite else None
 
     async def worker(sdata: dict):
-        phone = sdata["phone"]
+        phone  = sdata["phone"]
         client = None
         is_pyro = sdata.get("client_type", "telethon") == "pyrogram"
         try:
             client = await build_client(sdata)
             if is_pyro:
                 await client.start()
-                me = await client.get_me()
-                authorized = me is not None
+                authorized = await client.get_me() is not None
             else:
                 await client.connect()
                 authorized = await client.is_user_authorized()
@@ -520,29 +502,46 @@ async def mass_leave(sessions: list[dict], target: str, progress_cb=None) -> dic
 
             try:
                 if is_pyro:
+                    # ── Pyrogram leave ─────────────────────────────
                     if _is_invite:
-                        try:
-                            chat = await client.get_chat(_invite_hash)
-                            await client.leave_chat(chat.id)
-                        except Exception as e:
-                            err_low = str(e).lower()
-                            if "not" in err_low and ("member" in err_low or "participant" in err_low):
-                                raise PyroNotParticipant
-                            raise
+                        # Private group/channel:
+                        # Use raw CheckChatInvite to find out if member,
+                        # then leave by integer chat ID.
+                        from pyrogram.raw.types import ChatInviteAlready as PyroInviteAlready
+                        invite_info = await client.invoke(
+                            PyroCheckInvite(hash=_invite_hash)
+                        )
+                        if isinstance(invite_info, PyroInviteAlready):
+                            # User is a member — chat.id is the peer id
+                            chat_id = invite_info.chat.id
+                            await client.leave_chat(chat_id)
+                        else:
+                            # Not a member
+                            raise PyroNotParticipant
                     else:
-                        await client.leave_chat(_norm_target)
+                        # Public group/channel
+                        await client.leave_chat(_pub_target)
                     results["leaved"] += 1
                     results["leaved_ids"].append(phone)
+
                 else:
-                    entity = await _telethon_get_entity(client, _norm_target)
-                    await client(LeaveChannelRequest(entity))
+                    # ── Telethon leave ─────────────────────────────
+                    if _is_invite:
+                        # Private group/channel:
+                        # CheckChatInviteRequest tells us if we're a member
+                        entity = await _telethon_resolve_invite(client, _invite_hash)
+                        await client(LeaveChannelRequest(entity))
+                    else:
+                        # Public group/channel
+                        entity = await _telethon_get_entity(client, _pub_target)
+                        await client(LeaveChannelRequest(entity))
                     results["leaved"] += 1
                     results["leaved_ids"].append(phone)
 
             except (TelethonNotParticipant, PyroNotParticipant):
                 results["no_member"] += 1
                 results["no_member_ids"].append(phone)
-            except (PyroAuthKeyUnregistered, PyroUserDeactivated, PyroSessionRevoked):
+            except (PyroAuthKey, PyroDeactivated, PyroSessionRevoked):
                 await mark_expired(phone)
                 results["failed"] += 1
                 results["failed_ids"].append(phone)
@@ -551,19 +550,19 @@ async def mass_leave(sessions: list[dict], target: str, progress_cb=None) -> dic
                 results["failed"] += 1
                 results["failed_ids"].append(phone)
             except Exception as e:
-                err = str(e).lower()
-                if "not" in err and ("member" in err or "participant" in err):
+                err_low = str(e).lower()
+                if "not" in err_low and ("member" in err_low or "participant" in err_low):
                     results["no_member"] += 1
                     results["no_member_ids"].append(phone)
                 else:
                     results["failed"] += 1
                     results["failed_ids"].append(phone)
-                    logger.warning(f"leave [{phone}]: {e}")
+                    logger.warning(f"leave [{phone}]: {type(e).__name__}: {e}")
 
         except Exception as e:
             results["failed"] += 1
             results["failed_ids"].append(phone)
-            logger.warning(f"leave worker [{phone}]: {e}")
+            logger.warning(f"leave worker [{phone}]: {type(e).__name__}: {e}")
         finally:
             if client:
                 try:
