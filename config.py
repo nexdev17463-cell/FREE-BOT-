@@ -6,3 +6,4 @@ BOT_TOKEN      = os.environ["BOT_TOKEN"]
 MONGO_URI      = os.environ["MONGO_URI"]
 OWNER_ID       = int(os.environ.get("OWNER_ID", "0"))
 OWNER_USERNAME = os.environ.get("OWNER_USERNAME", "").strip()
+BOT_DOMAIN     = os.environ.get("BOT_DOMAIN", "")
