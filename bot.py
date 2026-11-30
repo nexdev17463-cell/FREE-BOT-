@@ -6,7 +6,7 @@ import logging
 import random
 import re
 from types import SimpleNamespace
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, BotCommand
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, BotCommand, WebAppInfo
 from telegram.ext import (
     ApplicationBuilder, CommandHandler, CallbackQueryHandler,
     MessageHandler, ConversationHandler, ContextTypes, filters
@@ -2341,19 +2341,64 @@ async def button_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
     if data == "sessions":
         sessions = await get_all_sessions()
-        rows = "".join(
-            f"<tr><td>{i}</td><td><code>{html.escape(str(item.get('phone','?')))}</code></td></tr>"
-            for i, item in enumerate(sessions, 1)
-        )
-        rich = (
-            "<h1>📋 ALL SESSIONS</h1><p><i>Saved account overview</i></p><hr/>"
-            + ("<table bordered striped><tr><th>#</th><th>PHONE</th></tr>" + rows + "</table>"
-               if rows else "<p>No saved sessions were found.</p>")
-        )
-        await send_rich_message(
-            update, ctx, rich,
-            InlineKeyboardMarkup([[btn("🔙 Back", "back")]]), edit=True
-        )
+        cells = [[
+            {"text": "#", "is_header": True},
+            {"text": "PHONE", "is_header": True},
+            {"text": "LIVE", "is_header": True, "align": "center"},
+        ]]
+        for i, item in enumerate(sessions, 1):
+            cells.append([
+                {"text": str(i)},
+                {"text": [{"type": "code", "text": str(item.get("phone", "?"))}]},
+                {"text": [{"type": "button", "button": {
+                    "text": "🟢 LIVE",
+                    "style": "success",
+                    "web_app": WebAppInfo(url="https://web.telegram.org/k/").to_dict(),
+                }}], "align": "center"},
+            ])
+
+        blocks = [
+            {"type": "heading", "size": 1, "text": "📋 ALL SESSIONS"},
+            {"type": "paragraph", "text": "Saved account overview"},
+            {"type": "divider"},
+        ]
+        if sessions:
+            blocks.append({
+                "type": "table", "cells": cells,
+                "is_bordered": True, "is_striped": True,
+            })
+        else:
+            blocks.append({"type": "paragraph", "text": "No saved sessions were found."})
+
+        api_url = f"https://api.telegram.org/bot{ctx.bot.token}/editMessageText"
+        payload = {
+            "chat_id": update.effective_chat.id,
+            "message_id": q.message.message_id,
+            "rich_message": {"blocks": convert_rich_blocks(blocks)},
+            "reply_markup": InlineKeyboardMarkup([[btn("🔙 Back", "back")]]).to_dict(),
+        }
+        try:
+            timeout = aiohttp.ClientTimeout(total=20)
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.post(api_url, json=payload) as response:
+                    result = await response.json(content_type=None)
+                    if not response.ok or not result.get("ok"):
+                        raise RuntimeError(result.get("description", "Sessions rich table update failed"))
+        except Exception as exc:
+            logging.warning("Sessions rich table unavailable; using HTML fallback: %s", exc)
+            rows = "".join(
+                f"<tr><td>{i}</td><td><code>{html.escape(str(item.get('phone','?')))}</code></td><td>🟢 LIVE</td></tr>"
+                for i, item in enumerate(sessions, 1)
+            )
+            rich = (
+                "<h1>📋 ALL SESSIONS</h1><p><i>Saved account overview</i></p><hr/>"
+                + ("<table bordered striped><tr><th>#</th><th>PHONE</th><th>LIVE</th></tr>" + rows + "</table>"
+                   if rows else "<p>No saved sessions were found.</p>")
+            )
+            await send_rich_message(
+                update, ctx, rich,
+                InlineKeyboardMarkup([[btn("🔙 Back", "back")]]), edit=True
+            )
         return
 
     if data == "add_account":
