@@ -2287,4 +2287,4 @@ async def button_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         body = "".join(
             f"<p><b>{i}. <code>{html.escape(str(p))}</code></b></p>"
             for i, p in enumerate(ids, 1)
-        ) if ids else "<p>No accounts in this
+        ) if ids else "<p>No accounts in this category.</p>"
