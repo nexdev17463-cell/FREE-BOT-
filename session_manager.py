@@ -65,6 +65,19 @@ async def get_all_status_sessions() -> list[dict]:
 async def get_all_sessions() -> list[dict]:
     return await get_db().sessions.find({"active": True}).to_list(length=None)
 
+async def get_session_by_phone(phone: str) -> dict | None:
+    """Fetch one session document by phone number, active or not."""
+    record = await get_db().sessions.find_one({"phone": phone})
+    if record:
+        return record
+    wanted = "".join(ch for ch in str(phone) if ch.isdigit())
+    async for item in get_db().sessions.find({}):
+        stored = "".join(ch for ch in str(item.get("phone", "")) if ch.isdigit())
+        if stored == wanted:
+            return item
+    return None
+
+
 async def get_user_sessions(user_id: int) -> list[dict]:
     return await get_db().sessions.find({"owner": user_id, "active": True}).to_list(length=None)
 
