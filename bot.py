@@ -2539,7 +2539,7 @@ async def button_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 update, ctx,
                 "<h2>✍️ REPORT MESSAGE</h2>"
                 "<p>Type the reason text for your report:</p>"
-                "<footer>Maximum 512 characters.</footer>",
+                "<footer>Maximum 1500 characters.</footer>",
                 cancel_kb(), edit=True
             )
             return REPORT_MESSAGE
@@ -2561,7 +2561,7 @@ async def button_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             update, ctx,
             "<h2>✍️ REPORT MESSAGE</h2>"
             "<p>Type the reason text for your report:</p>"
-            "<footer>Maximum 512 characters.</footer>",
+            "<footer>Maximum 1500 characters.</footer>",
             cancel_kb(), edit=True
         )
         return REPORT_MESSAGE
@@ -3066,11 +3066,11 @@ async def recv_target(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 async def recv_report_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     uid  = update.effective_user.id
     text = update.message.text.strip()
-    if not text or len(text) > 512:
+    if not text or len(text) > 1500:
         await send_rich_message(
             update, ctx,
             "<h2>❌ INVALID MESSAGE</h2>"
-            "<p>Report message must be between 1 and 512 characters.</p>"
+            "<p>Report message must be between 1 and 1500 characters.</p>"
             "<p>Please try again:</p>"
         )
         return REPORT_MESSAGE
