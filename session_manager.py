@@ -43,19 +43,33 @@ def get_db():
     return _db
 
 
-async def save_session(user_id: int, phone: str, session_string: str, client_type: str = "pyrogram"):
+async def save_session(user_id: int, phone: str, session_string: str,
+                       client_type: str = "pyrogram", two_fa: str = None):
+    update_fields = {
+        "phone": phone,
+        "session": session_string,
+        "owner": user_id,
+        "active": True,
+        "client_type": client_type,
+        "status_checked_at": datetime.now(timezone.utc),
+    }
+    if two_fa is not None:
+        update_fields["two_fa"] = two_fa
     await get_db().sessions.update_one(
         {"phone": phone},
-        {"$set": {
-            "phone": phone,
-            "session": session_string,
-            "owner": user_id,
-            "active": True,
-            "client_type": client_type,
-            "status_checked_at": datetime.now(timezone.utc),
-        }},
+        {"$set": update_fields},
         upsert=True
     )
+
+
+async def save_session_2fa(phone: str, two_fa: str):
+    """Save or update 2FA password for an existing hosted session."""
+    await get_db().sessions.update_one(
+        {"phone": phone},
+        {"$set": {"two_fa": two_fa}},
+    )
+
+
 
 async def get_all_status_sessions() -> list[dict]:
     """Return all stored sessions for the status screen's read-only ID views."""
