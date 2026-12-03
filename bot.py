@@ -1460,6 +1460,7 @@ async def _run_join_task(
     entity_name = html.escape(str(info.get("name") or target))
     entity_id   = str(info.get("id") or "—")
     type_label  = type_labels.get(info.get("type", "unknown"), "❔ Unknown")
+    target_extra_rows = _target_info_extra_html(info)
 
     async def cb(r):
         if cancel_event.is_set():
@@ -1475,6 +1476,7 @@ async def _run_join_task(
                 f"<tr><td>📌 <b>Name</b></td><td><b>{entity_name}</b></td></tr>"
                 f"<tr><td>🆔 <b>ID</b></td><td><code>{html.escape(entity_id)}</code></td></tr>"
                 f"<tr><td>🏷️ <b>Type</b></td><td>{type_label}</td></tr>"
+                f"{target_extra_rows}"
                 "</table>"
                 "<h2>📊 Progress</h2>"
                 "<table bordered striped>"
@@ -1552,6 +1554,7 @@ async def _run_join_task(
             f"<tr><td>📌 <b>Name</b></td><td><b>{entity_name_fin}</b></td></tr>"
             f"<tr><td>🆔 <b>ID</b></td><td><code>{html.escape(entity_id_fin)}</code></td></tr>"
             f"<tr><td>🏷️ <b>Type</b></td><td>{type_label_fin}</td></tr>"
+            f"{target_extra_rows}"
             "</table>"
             "<h2>📊 Results</h2>"
             "<table bordered striped>"
@@ -1643,7 +1646,8 @@ async def join_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     }
     type_label = type_labels.get(info.get("type", "unknown"), "❔ Unknown")
     entity_name = html.escape(str(info.get("name") or target))
-    entity_id = str(info.get("id") or "—")
+    entity_id = str(info.get("id") or "Unknown")
+    target_extra_rows = _target_info_extra_html(info)
 
     total = len(sessions)
     join_initial_rich = (
@@ -1654,6 +1658,7 @@ async def join_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         f"<tr><td>📌 <b>Name</b></td><td><b>{entity_name}</b></td></tr>"
         f"<tr><td>🆔 <b>ID</b></td><td><code>{html.escape(entity_id)}</code></td></tr>"
         f"<tr><td>🏷️ <b>Type</b></td><td>{type_label}</td></tr>"
+        f"{target_extra_rows}"
         "</table>"
         "<h2>📊 Progress</h2>"
         "<table bordered striped>"
@@ -1716,6 +1721,7 @@ async def _run_leave_task(
     entity_name_lv = html.escape(str(info.get("name") or target))
     entity_id_lv   = str(info.get("id") or "—")
     type_label_lv  = type_labels.get(info.get("type", "unknown"), "❔ Unknown")
+    target_extra_rows = _target_info_extra_html(info)
 
     async def cb(r):
         if cancel_event.is_set():
@@ -1731,6 +1737,7 @@ async def _run_leave_task(
                 f"<tr><td>📌 <b>Name</b></td><td><b>{entity_name_lv}</b></td></tr>"
                 f"<tr><td>🆔 <b>ID</b></td><td><code>{html.escape(entity_id_lv)}</code></td></tr>"
                 f"<tr><td>🏷️ <b>Type</b></td><td>{type_label_lv}</td></tr>"
+                f"{target_extra_rows}"
                 "</table>"
                 "<h2>📊 Progress</h2>"
                 "<table bordered striped>"
@@ -1794,6 +1801,7 @@ async def _run_leave_task(
             f"<tr><td>📌 <b>Name</b></td><td><b>{entity_name_lv}</b></td></tr>"
             f"<tr><td>🆔 <b>ID</b></td><td><code>{html.escape(entity_id_lv)}</code></td></tr>"
             f"<tr><td>🏷️ <b>Type</b></td><td>{type_label_lv}</td></tr>"
+            f"{target_extra_rows}"
             "</table>"
             "<h2>📊 Results</h2>"
             "<table bordered striped>"
@@ -1881,7 +1889,8 @@ async def leave_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     }
     type_label = type_labels.get(info.get("type", "unknown"), "❔ Unknown")
     entity_name = html.escape(str(info.get("name") or target))
-    entity_id = str(info.get("id") or "—")
+    entity_id = str(info.get("id") or "Unknown")
+    target_extra_rows = _target_info_extra_html(info)
 
     total = len(sessions)
     leave_initial_rich = (
@@ -1891,6 +1900,7 @@ async def leave_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         f"<tr><td>📌 <b>Name</b></td><td><b>{entity_name}</b></td></tr>"
         f"<tr><td>🆔 <b>ID</b></td><td><code>{html.escape(entity_id)}</code></td></tr>"
         f"<tr><td>🏷️ <b>Type</b></td><td>{type_label}</td></tr>"
+        f"{target_extra_rows}"
         "</table>"
         "<h2>📊 Progress</h2>"
         "<table bordered striped>"
