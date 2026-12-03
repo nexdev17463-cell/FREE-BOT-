@@ -2440,6 +2440,16 @@ async def recv_report_cmd_link(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         )
         return CMD_REPORT_LINK
 
+    if info.get("is_private") and info.get("entity_kind") in ("group", "channel"):
+        await send_rich_message(
+            update, ctx,
+            "<h2>🔒 PRIVATE TARGET VERIFIED</h2>"
+            "<p>The invite metadata was checked without joining the chat. This bot does not auto-join accounts or run coordinated reports against private invite targets.</p>"
+            "<p>You can use the private link with the supported account-management flow instead.</p>",
+            cancel_kb()
+        )
+        return CMD_REPORT_LINK
+
     # Count active sessions + how many are joined (for groups/channels)
     sessions = await get_all_sessions()
     total_active = len(sessions)
@@ -4326,6 +4336,16 @@ async def recv_target(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             "<tr><td>❌ Status</td><td><b>Link expired, invalid, or unreachable</b></td></tr>"
             "</table>"
             "<p>Please send a valid target link, username, or ID:</p>",
+            cancel_kb()
+        )
+        return REPORT_TARGET
+
+    if info.get("is_private") and info.get("entity_kind") in ("group", "channel"):
+        await send_rich_message(
+            update, ctx,
+            "<h2>🔒 PRIVATE TARGET VERIFIED</h2>"
+            "<p>The invite metadata was checked without joining the chat. Coordinated reporting against private invite targets is not supported.</p>"
+            "<p>No saved account was added to the group or channel.</p>",
             cancel_kb()
         )
         return REPORT_TARGET
