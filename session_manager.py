@@ -28,6 +28,21 @@ _AUTHENTICATION_ERROR_NAMES = frozenset({
     "Unauthorized",
 })
 
+# Frozen / account-ban errors — account is restricted by Telegram but session key is still valid.
+# These must NOT mark session as expired; they go to the frozen list.
+_FROZEN_ERROR_NAMES = frozenset({
+    "AccountFrozenError",
+    "AccountFrozen",
+    "AccountBannedError",
+    "AccountBanned",
+    "AccountRestricted",
+    "AccountRestrictedError",
+    "AccountSuspended",
+    "AccountSuspendedError",
+    "AccountKilledError",
+    "AccountKilled",
+})
+
 
 def is_authentication_error(exc: Exception) -> bool:
     """Return True only for known, explicit Telegram session/auth failures."""
@@ -35,6 +50,19 @@ def is_authentication_error(exc: Exception) -> bool:
         cls.__name__ in _AUTHENTICATION_ERROR_NAMES
         for cls in type(exc).__mro__
     )
+
+
+def is_frozen_error(exc: Exception) -> bool:
+    """Return True for account-frozen/banned errors (session key still valid)."""
+    name = type(exc).__name__
+    if any(cls.__name__ in _FROZEN_ERROR_NAMES for cls in type(exc).__mro__):
+        return True
+    # Also check by string — Telethon/Pyrogram error messages
+    err_str = str(exc).lower()
+    frozen_tokens = ("account_frozen", "account frozen", "account_banned", "accountfrozen",
+                     "account_suspended", "account_restricted", "account has been")
+    return any(tok in err_str for tok in frozen_tokens)
+
 
 def get_db():
     global _db
@@ -50,6 +78,7 @@ async def save_session(user_id: int, phone: str, session_string: str,
         "session": session_string,
         "owner": user_id,
         "active": True,
+        "frozen": False,
         "client_type": client_type,
         "status_checked_at": datetime.now(timezone.utc),
     }
@@ -70,14 +99,15 @@ async def save_session_2fa(phone: str, two_fa: str):
     )
 
 
-
 async def get_all_status_sessions() -> list[dict]:
     """Return all stored sessions for the status screen's read-only ID views."""
     return await get_db().sessions.find({}).sort("phone", 1).to_list(length=None)
 
 
 async def get_all_sessions() -> list[dict]:
-    return await get_db().sessions.find({"active": True}).to_list(length=None)
+    """Return only truly active (not expired, not frozen) sessions."""
+    return await get_db().sessions.find({"active": True, "frozen": {"$ne": True}}).to_list(length=None)
+
 
 async def get_session_by_phone(phone: str) -> dict | None:
     """Fetch one session document by phone number, active or not."""
@@ -95,16 +125,12 @@ async def get_session_by_phone(phone: str) -> dict | None:
 async def get_user_sessions(user_id: int) -> list[dict]:
     return await get_db().sessions.find({"owner": user_id, "active": True}).to_list(length=None)
 
-async def delete_session(phone: str, user_id: int) -> bool:
-    """Delete one session owned by this user, matching phone formatting safely.
 
-    Older records may store the same phone with/without a leading '+' or with
-    whitespace, and legacy owner values may be serialized as strings.
-    """
+async def delete_session(phone: str, user_id: int) -> bool:
+    """Delete one session owned by this user."""
     wanted = "".join(ch for ch in str(phone) if ch.isdigit())
     if not wanted:
         return False
-
     cursor = get_db().sessions.find({
         "owner": {"$in": [user_id, str(user_id)]}
     })
@@ -115,20 +141,45 @@ async def delete_session(phone: str, user_id: int) -> bool:
             return result.deleted_count > 0
     return False
 
+
 async def mark_expired(phone: str):
     await get_db().sessions.update_one(
         {"phone": phone},
-        {"$set": {"active": False, "status_checked_at": datetime.now(timezone.utc)}}
+        {"$set": {"active": False, "frozen": False,
+                  "status_checked_at": datetime.now(timezone.utc)}}
     )
+
 
 async def mark_active(phone: str):
     await get_db().sessions.update_one(
         {"phone": phone},
-        {"$set": {"active": True, "status_checked_at": datetime.now(timezone.utc)}}
+        {"$set": {"active": True, "frozen": False,
+                  "status_checked_at": datetime.now(timezone.utc)}}
     )
 
+
+async def mark_frozen(phone: str):
+    """Mark a session as frozen (account banned/restricted by Telegram)."""
+    await get_db().sessions.update_one(
+        {"phone": phone},
+        {"$set": {"frozen": True, "active": False,
+                  "frozen_at": datetime.now(timezone.utc),
+                  "status_checked_at": datetime.now(timezone.utc)}}
+    )
+
+
 async def get_expired_sessions() -> list[dict]:
-    return await get_db().sessions.find({"active": False}).sort("phone", 1).to_list(length=None)
+    """Return sessions that are explicitly marked expired (not frozen)."""
+    return await get_db().sessions.find(
+        {"active": False, "frozen": {"$ne": True}}
+    ).sort("phone", 1).to_list(length=None)
+
+
+async def get_frozen_sessions() -> list[dict]:
+    """Return all frozen sessions."""
+    return await get_db().sessions.find(
+        {"frozen": True}
+    ).sort("phone", 1).to_list(length=None)
 
 
 async def delete_expired_session(phone: str) -> int:
@@ -142,18 +193,25 @@ async def delete_expired_session(phone: str) -> int:
 
 
 async def delete_all_expired_sessions() -> int:
-    """Permanently delete only session documents explicitly marked as expired."""
-    result = await get_db().sessions.delete_many({"active": False})
+    """Permanently delete only session documents explicitly marked as expired (not frozen)."""
+    result = await get_db().sessions.delete_many({"active": False, "frozen": {"$ne": True}})
     return result.deleted_count
+
 
 async def get_total_count() -> int:
     return await get_db().sessions.count_documents({})
 
+
 async def get_active_count() -> int:
-    return await get_db().sessions.count_documents({"active": True})
+    return await get_db().sessions.count_documents({"active": True, "frozen": {"$ne": True}})
+
 
 async def get_expired_count() -> int:
-    return await get_db().sessions.count_documents({"active": False})
+    return await get_db().sessions.count_documents({"active": False, "frozen": {"$ne": True}})
+
+
+async def get_frozen_count() -> int:
+    return await get_db().sessions.count_documents({"frozen": True})
 
 
 def build_telethon_client(session_str: str) -> TelegramClient:
@@ -191,25 +249,42 @@ async def build_client(sdata: dict):
 
 
 async def refresh_all_sessions(on_progress=None) -> dict:
-    """Check only active sessions; already-expired sessions are skipped."""
-    records = await get_db().sessions.find({"active": True}).to_list(length=None)
-    result = {
-        "active": 0, "expired": 0, "checked": 0, "errors": 0,
-        "active_ids": [], "expired_ids": [], "error_ids": [], "checked_ids": [],
-    }
-    total = len(records)
+    """
+    Check active sessions + frozen sessions (to detect recovery).
+    Already-expired sessions are skipped.
+    Returns counts for active, expired, frozen, errors, and newly_unfrozen.
+    """
+    # Fetch active (non-frozen) + frozen sessions
+    active_records = await get_db().sessions.find(
+        {"active": True, "frozen": {"$ne": True}}
+    ).to_list(length=None)
+    frozen_records = await get_db().sessions.find(
+        {"frozen": True}
+    ).to_list(length=None)
 
-    for index, item in enumerate(records, 1):
+    all_records = active_records + frozen_records
+
+    result = {
+        "active": 0, "expired": 0, "frozen": 0, "errors": 0,
+        "newly_unfrozen": 0, "checked": 0,
+        "active_ids": [], "expired_ids": [], "frozen_ids": [],
+        "error_ids": [], "checked_ids": [], "newly_unfrozen_ids": [],
+    }
+    total = len(all_records)
+
+    for index, item in enumerate(all_records, 1):
         client = None
         status = "error"
         phone = item.get("phone", "Unknown")
         client_type = item.get("client_type", "telethon")
+        was_frozen = item.get("frozen", False)
 
         try:
             client = await build_client(item)
             if client_type == "pyrogram":
                 await client.start()
-                authorized = await client.get_me() is not None
+                me = await client.get_me()
+                authorized = me is not None
                 await client.stop()
                 client = None
             else:
@@ -219,13 +294,23 @@ async def refresh_all_sessions(on_progress=None) -> dict:
                 client = None
 
             if authorized:
-                await mark_active(item["phone"])
-                result["active"] += 1
-                result["active_ids"].append(phone)
-                result["checked_ids"].append(phone)
-                status = "active"
+                if was_frozen:
+                    # Account has recovered — move back to active
+                    await mark_active(item["phone"])
+                    result["active"] += 1
+                    result["newly_unfrozen"] += 1
+                    result["active_ids"].append(phone)
+                    result["newly_unfrozen_ids"].append(phone)
+                    result["checked_ids"].append(phone)
+                    status = "active"
+                else:
+                    await mark_active(item["phone"])
+                    result["active"] += 1
+                    result["active_ids"].append(phone)
+                    result["checked_ids"].append(phone)
+                    status = "active"
             else:
-                # A completed authorization check returning False is definitive.
+                # Not authorized — mark expired (unless we detect frozen below)
                 await mark_expired(item["phone"])
                 result["expired"] += 1
                 result["expired_ids"].append(phone)
@@ -234,11 +319,25 @@ async def refresh_all_sessions(on_progress=None) -> dict:
             result["checked"] += 1
 
         except Exception as exc:
-            if is_authentication_error(exc):
+            if is_frozen_error(exc):
+                # Account frozen/banned — do NOT mark expired; mark frozen
+                try:
+                    await mark_frozen(item["phone"])
+                except Exception:
+                    logging.exception("Could not persist frozen status for %s", phone)
+                    result["errors"] += 1
+                    result["error_ids"].append(phone)
+                    status = "error"
+                else:
+                    result["frozen"] += 1
+                    result["frozen_ids"].append(phone)
+                    result["checked"] += 1
+                    result["checked_ids"].append(phone)
+                    status = "frozen"
+            elif is_authentication_error(exc):
                 try:
                     await mark_expired(item["phone"])
                 except Exception:
-                    # A failed database write must not be reported as expired.
                     logging.exception("Could not persist expired status for session %s", phone)
                     result["errors"] += 1
                     result["error_ids"].append(phone)
@@ -250,11 +349,11 @@ async def refresh_all_sessions(on_progress=None) -> dict:
                     result["checked_ids"].append(phone)
                     status = "expired"
             else:
-                # Network/API/rate-limit failures leave the stored status untouched.
+                # Network/API/rate-limit failures — leave stored status untouched
                 result["errors"] += 1
                 result["error_ids"].append(phone)
                 status = "error"
-                logging.warning("Temporary or unclassified refresh failure for %s: %s", phone, exc)
+                logging.warning("Temporary refresh failure for %s: %s", phone, exc)
 
             if client is not None:
                 try:
@@ -270,7 +369,6 @@ async def refresh_all_sessions(on_progress=None) -> dict:
                 try:
                     await on_progress(index, total, phone, status)
                 except Exception:
-                    # UI reporting must never interrupt the actual session refresh.
                     pass
 
     return result
