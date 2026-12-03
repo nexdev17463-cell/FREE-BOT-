@@ -1,0 +1,62 @@
+name: Python validation
+
+on:
+  push:
+    branches: [bhai]
+  pull_request:
+    branches: [bhai]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Compile all Python files
+        run: python -m compileall -q .
+      - name: Check frozen classification and target normalization
+        env:
+          API_ID: "12345"
+          API_HASH: "test-api-hash"
+          BOT_TOKEN: "123456:test-token"
+          MONGO_URI: "mongodb://localhost:27017"
+        run: |
+          python - <<'PY'
+          from session_manager import is_frozen_error
+
+          class FrozenMethodInvalidError(Exception):
+              pass
+
+          class FrozenParticipantMissingError(Exception):
+              pass
+
+          class FloodWaitError(Exception):
+              pass
+
+          assert is_frozen_error(FrozenMethodInvalidError())
+          assert is_frozen_error(FrozenParticipantMissingError())
+          assert is_frozen_error(Exception("FROZEN_METHOD_INVALID"))
+          assert not is_frozen_error(FloodWaitError("FLOOD_WAIT_300"))
+          assert not is_frozen_error(Exception("USER_RESTRICTED"))
+          assert not is_frozen_error(Exception("PEER_FLOOD"))
+
+          from reporter import normalize_public_target, is_invite_link, extract_invite_hash
+
+          assert normalize_public_target("-1001234567890") == -1001234567890
+          assert normalize_public_target("-123456789") == -123456789
+          assert normalize_public_target("@public_group") == "@public_group"
+          assert normalize_public_target("https://t.me/public_group") == "@public_group"
+          assert is_invite_link("https://t.me/+AbCd_123")
+          assert is_invite_link("https://t.me/joinchat/AbCd_123")
+          assert extract_invite_hash("https://t.me/+AbCd_123") == "AbCd_123"
+          print("health and target helper checks passed")
+          PY
