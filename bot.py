@@ -1626,7 +1626,7 @@ async def join_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "<h2>🔎 VALIDATING TARGET…</h2>"
         "<p>Checking the target link, please wait…</p>",
     )
-    info = await _resolve_target_info(ctx.bot, target, allow_session_username=False)
+    info = await _resolve_target_info(ctx.bot, target)
 
     if not info["valid"]:
         await send_rich_message(
@@ -2391,7 +2391,7 @@ async def recv_report_cmd_link(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "<h2>🔎 VALIDATING TARGET…</h2>"
         "<p>Checking the target, please wait…</p>",
     )
-    info = await _resolve_target_info(ctx.bot, target)
+    info = await _resolve_target_info(ctx.bot, target, allow_session_username=False)
 
     if not info["valid"]:
         await send_rich_message(
@@ -4279,7 +4279,7 @@ async def recv_target(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "<h2>🔎 VALIDATING TARGET…</h2>"
         "<p>Checking the target, please wait…</p>",
     )
-    info = await _resolve_target_info(ctx.bot, target)
+    info = await _resolve_target_info(ctx.bot, target, allow_session_username=False)
 
     if not info["valid"]:
         await send_rich_message(
@@ -4383,7 +4383,7 @@ async def recv_count(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     # Resolve target info for confirm screen (may already be cached from /report flow)
     info = t.get("_info")
     if not info:
-        info = await _resolve_target_info(ctx.bot, target_raw)
+        info = await _resolve_target_info(ctx.bot, target_raw, allow_session_username=False)
         t["_info"] = info
 
     # Build type info rows
