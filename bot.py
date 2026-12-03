@@ -885,7 +885,7 @@ async def status_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "active":  sum(1 for item in records if item.get("active", False) and not item.get("frozen", False) and not item.get("health_error", False)),
         "expired": sum(1 for item in records if not item.get("active", False) and not item.get("frozen", False) and not item.get("health_error", False)),
         "frozen":  sum(1 for item in records if item.get("frozen", False)),
-        "errors":  sum(1 for item in records if item.get("health_error", False)),
+        "errors":  sum(1 for item in records if item.get("health_error", False) and not item.get("frozen", False)),
         "total":   len(records),
     }
     cached = {
@@ -894,8 +894,8 @@ async def status_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "active":  [item.get("phone", "Unknown") for item in records if item.get("active", False) and not item.get("frozen", False) and not item.get("health_error", False)],
         "expired": [item.get("phone", "Unknown") for item in records if not item.get("active", False) and not item.get("frozen", False) and not item.get("health_error", False)],
         "frozen":  [item.get("phone", "Unknown") for item in records if item.get("frozen", False)],
-        "errors":  [item.get("phone", "Unknown") for item in records if item.get("health_error", False)],
-        "error_details": {str(item.get("phone", "Unknown")): item.get("last_status_error", "Check inconclusive") for item in records if item.get("health_error", False)},
+        "errors":  [item.get("phone", "Unknown") for item in records if item.get("health_error", False) and not item.get("frozen", False)],
+        "error_details": {str(item.get("phone", "Unknown")): item.get("last_status_error", "Check inconclusive") for item in records if item.get("health_error", False) and not item.get("frozen", False)},
         "total":   [item.get("phone", "Unknown") for item in records],
     }
     rich_fallback = (
@@ -3600,7 +3600,7 @@ async def button_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         return
 
     if data == "error_ids":
-        records = [item for item in await get_all_status_sessions() if item.get("health_error", False)]
+        records = [item for item in await get_all_status_sessions() if item.get("health_error", False) and not item.get("frozen", False)]
         body = "".join(
             f"<tr><td>{i}</td><td><code>{html.escape(str(item.get('phone', '?')))}</code></td>"
             f"<td>{html.escape(str(item.get('last_status_error') or 'Check inconclusive'))}</td></tr>"
