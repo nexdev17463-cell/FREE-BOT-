@@ -2034,13 +2034,14 @@ async def _resolve_target_info(bot, target: str) -> dict:
         raw,
     )
 
-    def _set_entity(entity, is_pyro=False, private=False):
+    def _set_entity(entity, is_pyro=False, private=False, bot_api=False):
         """Copy only fields actually exposed by Telegram's resolved entity."""
         from telethon.utils import get_peer_id
         entity_type = type(entity).__name__.lower()
         username = getattr(entity, "username", None)
         first_name = getattr(entity, "first_name", None)
         title = getattr(entity, "title", None)
+        chat_type = str(getattr(entity, "type", "")).lower()
         if first_name is not None or "user" in entity_type:
             kind = "bot" if getattr(entity, "is_bot", getattr(entity, "bot", False)) else "user"
             name = " ".join(x for x in (
@@ -2048,13 +2049,15 @@ async def _resolve_target_info(bot, target: str) -> dict:
             ) if x).strip() or "Unknown"
             entity_id = getattr(entity, "id", None)
         elif title is not None or "channel" in entity_type or "chat" in entity_type:
-            broadcast = bool(getattr(entity, "broadcast", False))
+            broadcast = bool(getattr(entity, "broadcast", False) or chat_type == "channel")
             kind = "channel" if broadcast else "group"
             name = title or "Unknown"
             if is_pyro:
                 raw_id = getattr(entity, "id", None)
                 if raw_id is None:
                     entity_id = None
+                elif bot_api:
+                    entity_id = int(raw_id)
                 elif "channel" in entity_type or hasattr(entity, "access_hash"):
                     entity_id = int(f"-100{raw_id}")
                 else:
@@ -2182,7 +2185,7 @@ async def _resolve_target_info(bot, target: str) -> dict:
     # First try Bot API (fast for public groups/channels and chats known to bot).
     try:
         chat = await bot.get_chat(query)
-        _set_entity(chat, is_pyro=True, private=not bool(getattr(chat, "username", None)))
+        _set_entity(chat, is_pyro=True, private=not bool(getattr(chat, "username", None)), bot_api=True)
         return result
     except Exception as bot_exc:
         logging.debug("Bot API target lookup unavailable for %s: %s", raw, bot_exc)
