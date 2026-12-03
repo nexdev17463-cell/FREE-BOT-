@@ -171,7 +171,8 @@ def normalize_public_target(target: str) -> str:
     if t.startswith("@"):
         return t
     if re.match(r"^-?\d+$", t):
-        return t
+        # Libraries expect numeric chat IDs as integers, not username-like strings.
+        return int(t)
     if re.match(r"^[a-zA-Z][a-zA-Z0-9_]{4,}$", t):
         return "@" + t
     return t
@@ -188,12 +189,12 @@ async def _telethon_get_entity(client, chat_id):
                     await client.get_dialogs(limit=200)
                 except Exception:
                     pass
-    if isinstance(chat_id, int) and chat_id < 0:
+    if isinstance(chat_id, int) and str(chat_id).startswith("-100"):
         try:
             raw_id = int(str(abs(chat_id))[3:])
             return await client.get_entity(PeerChannel(raw_id))
         except Exception as e:
-            raise ValueError(f"Cannot resolve private channel: {e}")
+            raise ValueError(f"Cannot resolve channel ID (access hash may not be cached): {e}")
     raise ValueError(f"Cannot resolve entity: {chat_id}")
 
 
