@@ -21,7 +21,11 @@ The Owner ID is required for Owner/Sudo access controls. If it is missing, no ac
 
 ## Session status
 
-The Status panel is sent as a normal Telegram message (not a code block). Its Refresh action checks saved Telethon sessions. A confirmed unauthorized session is marked expired; transient connection errors leave its previous status unchanged.
+The Status panel is sent as a normal Telegram message (not a code block). Refresh checks all stored Telethon and Pyrogram sessions, including records previously marked expired or frozen. A session is marked active only after authorization and a successful Saved Messages write probe. Explicit Telegram frozen-account errors are marked frozen; confirmed authorization failures are marked expired; network, timeout, flood-wait, and other ambiguous failures preserve the previous status and appear as errors.
+
+## Join and leave targets
+
+The `/join` and `/leave` commands accept public usernames/links, private invite links (`t.me/+...` and `t.me/joinchat/...`), and numeric chat IDs such as `-1001234567890`. Private invite metadata is inspected with an already-authorized saved session using Telegram's read-only invite-check request; metadata inspection itself does not join the chat. Operations show live progress and can be cancelled from the progress message. Use only accounts you own or are explicitly authorized to manage.
 
 ## Run
 
