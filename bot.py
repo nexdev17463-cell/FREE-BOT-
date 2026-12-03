@@ -1041,6 +1041,9 @@ def build_join_summary_blocks(join_result: dict, total: int, target: str, target
         [{"text": "📌 Name"}, {"text": entity_name}],
         [{"text": "🆔 ID"},   {"text": [{"type": "code", "text": entity_id}]}],
         [{"text": "🏷️ Type"}, {"text": type_label}],
+        [{"text": "👤 Username"}, {"text": str(info.get("username") or "Unknown")}],
+        [{"text": "🔗 Link"}, {"text": str(info.get("link") or "Unknown")}],
+        [{"text": "🆔 ID Link"}, {"text": str(info.get("id_link") or "Unknown")}],
     ]
     return [
         {"type": "heading", "size": 1, "text": "✅ JOIN COMPLETE"},
@@ -1161,6 +1164,9 @@ def build_leave_summary_blocks(leave_result: dict, total: int, target: str, targ
         [{"text": "📌 Name"}, {"text": entity_name}],
         [{"text": "🆔 ID"},   {"text": [{"type": "code", "text": entity_id}]}],
         [{"text": "🏷️ Type"}, {"text": type_label}],
+        [{"text": "👤 Username"}, {"text": str(info.get("username") or "Unknown")}],
+        [{"text": "🔗 Link"}, {"text": str(info.get("link") or "Unknown")}],
+        [{"text": "🆔 ID Link"}, {"text": str(info.get("id_link") or "Unknown")}],
     ]
     return [
         {"type": "heading",  "size": 1, "text": "🚪 LEAVE COMPLETE"},
@@ -2080,7 +2086,11 @@ async def _resolve_target_info(bot, target: str) -> dict:
             ) if x).strip() or "Unknown"
             entity_id = getattr(entity, "id", None)
         elif title is not None or "channel" in entity_type or "chat" in entity_type:
-            broadcast = bool(getattr(entity, "broadcast", False) or chat_type == "channel")
+            broadcast = bool(
+                getattr(entity, "broadcast", False)
+                or chat_type == "channel"
+                or chat_type.endswith(".channel")
+            )
             kind = "channel" if broadcast else "group"
             name = title or "Unknown"
             if is_pyro:
@@ -2088,6 +2098,8 @@ async def _resolve_target_info(bot, target: str) -> dict:
                 if raw_id is None:
                     entity_id = None
                 elif bot_api:
+                    entity_id = int(raw_id)
+                elif int(raw_id) < 0:
                     entity_id = int(raw_id)
                 elif "channel" in entity_type or hasattr(entity, "access_hash"):
                     entity_id = int(f"-100{raw_id}")
