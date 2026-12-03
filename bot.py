@@ -997,10 +997,18 @@ def _target_info_extra_html(info: dict) -> str:
         f'<a href="{html.escape(id_link, quote=True)}">{html.escape(id_link)}</a>'
         if id_link.startswith("tg://") else html.escape(id_link)
     )
+    approval = (
+        "Required" if info.get("request_needed") is True
+        else "Not required" if info.get("request_needed") is False
+        else "Unknown"
+    )
+    participants = str(info.get("participants_count") or "Unknown")
     return (
         f"<tr><td>👤 <b>Username</b></td><td>{html.escape(username)}</td></tr>"
         f"<tr><td>🔗 <b>Link</b></td><td>{link_value}</td></tr>"
         f"<tr><td>🆔 <b>ID Link</b></td><td>{id_link_value}</td></tr>"
+        f"<tr><td>📝 <b>Join Approval</b></td><td>{approval}</td></tr>"
+        f"<tr><td>👥 <b>Participants</b></td><td>{html.escape(participants)}</td></tr>"
     )
 
 
@@ -1044,6 +1052,8 @@ def build_join_summary_blocks(join_result: dict, total: int, target: str, target
         [{"text": "👤 Username"}, {"text": str(info.get("username") or "Unknown")}],
         [{"text": "🔗 Link"}, {"text": str(info.get("link") or "Unknown")}],
         [{"text": "🆔 ID Link"}, {"text": str(info.get("id_link") or "Unknown")}],
+        [{"text": "📝 Join Approval"}, {"text": "Required" if info.get("request_needed") is True else "Not required" if info.get("request_needed") is False else "Unknown"}],
+        [{"text": "👥 Participants"}, {"text": str(info.get("participants_count") or "Unknown")}],
     ]
     return [
         {"type": "heading", "size": 1, "text": "✅ JOIN COMPLETE"},
@@ -1616,7 +1626,7 @@ async def join_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "<h2>🔎 VALIDATING TARGET…</h2>"
         "<p>Checking the target link, please wait…</p>",
     )
-    info = await _resolve_target_info(ctx.bot, target)
+    info = await _resolve_target_info(ctx.bot, target, allow_session_username=False)
 
     if not info["valid"]:
         await send_rich_message(
@@ -2048,7 +2058,7 @@ async def _run_report_task(
 
 
 # ── Link/target resolve helper (for /join, /leave, /report) ─────────────────
-async def _resolve_target_info(bot, target: str) -> dict:
+async def _resolve_target_info(bot, target: str, allow_session_username: bool = True) -> dict:
     """
     Read-only target metadata lookup.
     Private invite links are checked with messages.checkChatInvite; this does
@@ -2063,7 +2073,7 @@ async def _resolve_target_info(bot, target: str) -> dict:
         "type": "unknown", "name": "Unknown", "id": None,
         "is_private": False, "entity_kind": "unknown",
         "username": None, "link": None, "id_link": None,
-        "request_needed": False, "participants_count": None,
+        "request_needed": None, "participants_count": None,
     }
     raw = target.strip()
     invite_match = _re.match(
@@ -2162,13 +2172,19 @@ async def _resolve_target_info(bot, target: str) -> dict:
                 result["valid"] = True
                 result["is_private"] = True
                 result["link"] = raw
-                result["request_needed"] = bool(getattr(invite_info, "request_needed", False))
+                result["request_needed"] = (
+                    bool(invite_info.request_needed)
+                    if hasattr(invite_info, "request_needed") else None
+                )
 
                 if chat is not None:
                     # ChatInviteAlready and ChatInvitePeek contain a real Chat.
                     _set_entity(chat, is_pyro=is_pyro, private=True)
                     result["link"] = raw
-                    result["request_needed"] = bool(getattr(invite_info, "request_needed", False))
+                    result["request_needed"] = (
+                        bool(invite_info.request_needed)
+                        if hasattr(invite_info, "request_needed") else None
+                    )
                 else:
                     # A plain ChatInvite intentionally has no chat ID. Telegram
                     # exposes title/type/count/request-needed, but not peer ID.
@@ -2233,8 +2249,11 @@ async def _resolve_target_info(bot, target: str) -> dict:
     except Exception as bot_exc:
         logging.debug("Bot API target lookup unavailable for %s: %s", raw, bot_exc)
 
-    # Bot API cannot resolve arbitrary user usernames. Try an authorized user
-    # session; this lookup is read-only and does not join or message the target.
+    # Bot API cannot resolve arbitrary user usernames. For join/leave metadata,
+    # try an authorized user session; this lookup is read-only. The report
+    # workflow can disable this fallback to avoid expanding report targeting.
+    if not allow_session_username:
+        return result
     try:
         from session_manager import build_client, get_all_sessions
         from telethon.tl.types import PeerChannel
