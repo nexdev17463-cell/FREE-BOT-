@@ -20,7 +20,7 @@ from telethon.tl.types import (
     InputReportReasonCopyright, InputReportReasonOther,
     InputReportReasonFake, InputReportReasonIllegalDrugs,
     InputReportReasonPersonalDetails, PeerChannel,
-    ChatInviteAlready, ChatInvitePeek, Chat, Channel, InputUserSelf, InputChannel, InputPeerSelf,
+    ChatInviteAlready, ChatInvitePeek, Chat, Channel, PeerChat, InputUserSelf, InputChannel, InputPeerSelf,
 )
 from session_manager import mark_expired
 
@@ -151,7 +151,7 @@ def _is_already_member_error(error: Exception) -> bool:
     ))
 
 
-def normalize_public_target(target: str) -> str:
+def normalize_public_target(target: str) -> str | int:
     """
     Convert any public-group/channel target to the canonical form
     expected by Pyrogram/Telethon:
@@ -189,12 +189,14 @@ async def _telethon_get_entity(client, chat_id):
                     await client.get_dialogs(limit=200)
                 except Exception:
                     pass
-    if isinstance(chat_id, int) and str(chat_id).startswith("-100"):
+    if isinstance(chat_id, int) and chat_id < 0:
         try:
-            raw_id = int(str(abs(chat_id))[3:])
-            return await client.get_entity(PeerChannel(raw_id))
+            if str(chat_id).startswith("-100"):
+                raw_id = int(str(abs(chat_id))[3:])
+                return await client.get_entity(PeerChannel(raw_id))
+            return await client.get_entity(PeerChat(abs(chat_id)))
         except Exception as e:
-            raise ValueError(f"Cannot resolve channel ID (access hash may not be cached): {e}")
+            raise ValueError(f"Cannot resolve numeric chat ID (the session may not have its peer cached): {e}")
     raise ValueError(f"Cannot resolve entity: {chat_id}")
 
 
