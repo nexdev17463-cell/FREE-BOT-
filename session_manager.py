@@ -41,6 +41,10 @@ _FROZEN_ERROR_NAMES = frozenset({
     "AccountSuspendedError",
     "AccountKilledError",
     "AccountKilled",
+    "FrozenMethodInvalidError",
+    "FrozenMethodInvalid",
+    "FrozenParticipantMissingError",
+    "FrozenParticipantMissing",
 })
 
 
@@ -59,8 +63,15 @@ def is_frozen_error(exc: Exception) -> bool:
         return True
     # Also check by string — Telethon/Pyrogram error messages
     err_str = str(exc).lower()
-    frozen_tokens = ("account_frozen", "account frozen", "account_banned", "accountfrozen",
-                     "account_suspended", "account_restricted", "account has been")
+    frozen_tokens = (
+        "frozen_method_invalid",
+        "frozen_participant_missing",
+        "account_frozen",
+        "account frozen",
+        "account_banned",
+        "account suspended",
+        "account restricted",
+    )
     return any(tok in err_str for tok in frozen_tokens)
 
 
@@ -248,21 +259,33 @@ async def build_client(sdata: dict):
     return build_telethon_client(sdata["session"])
 
 
+async def _send_saved_messages_probe(client):
+    """
+    Verify write capability using the account's own Saved Messages.
+    A successful probe message is deleted immediately. Only Telegram's explicit
+    frozen-account RPC errors are treated as FROZEN; all other failures remain
+    transient/unknown and must not change the stored status.
+    """
+    message = await client.send_message("me", "me")
+    try:
+        await client.delete_messages("me", [message.id])
+    except Exception as exc:
+        # Probe success already established write access. A cleanup failure
+        # should be logged, not misclassified as an account restriction.
+        logging.warning("Could not delete Saved Messages health probe: %s", exc)
+
+
 async def refresh_all_sessions(on_progress=None) -> dict:
     """
-    Check active sessions + frozen sessions (to detect recovery).
-    Already-expired sessions are skipped.
-    Returns counts for active, expired, frozen, errors, and newly_unfrozen.
-    """
-    # Fetch active (non-frozen) + frozen sessions
-    active_records = await get_db().sessions.find(
-        {"active": True, "frozen": {"$ne": True}}
-    ).to_list(length=None)
-    frozen_records = await get_db().sessions.find(
-        {"frozen": True}
-    ).to_list(length=None)
+    Recheck every stored session, including active, expired, and frozen records.
 
-    all_records = active_records + frozen_records
+    ACTIVE requires both a valid authorization and a successful write probe.
+    EXPIRED is reserved for explicit authentication/session failures.
+    FROZEN is reserved for Telegram's explicit frozen-account RPC errors.
+    Network, timeout, flood-wait, peer, and other ambiguous failures are ERROR;
+    the previously stored status is preserved in those cases.
+    """
+    all_records = await get_all_status_sessions()
 
     result = {
         "active": 0, "expired": 0, "frozen": 0, "errors": 0,
@@ -283,44 +306,34 @@ async def refresh_all_sessions(on_progress=None) -> dict:
             client = await build_client(item)
             if client_type == "pyrogram":
                 await client.start()
-                me = await client.get_me()
-                authorized = me is not None
-                await client.stop()
-                client = None
+                authorized = await client.get_me() is not None
             else:
                 await client.connect()
                 authorized = await client.is_user_authorized()
-                await client.disconnect()
-                client = None
 
-            if authorized:
-                if was_frozen:
-                    # Account has recovered — move back to active
-                    await mark_active(item["phone"])
-                    result["active"] += 1
-                    result["newly_unfrozen"] += 1
-                    result["active_ids"].append(phone)
-                    result["newly_unfrozen_ids"].append(phone)
-                    result["checked_ids"].append(phone)
-                    status = "active"
-                else:
-                    await mark_active(item["phone"])
-                    result["active"] += 1
-                    result["active_ids"].append(phone)
-                    result["checked_ids"].append(phone)
-                    status = "active"
-            else:
-                # Not authorized — mark expired (unless we detect frozen below)
+            if not authorized:
                 await mark_expired(item["phone"])
                 result["expired"] += 1
                 result["expired_ids"].append(phone)
                 result["checked_ids"].append(phone)
+                result["checked"] += 1
                 status = "expired"
-            result["checked"] += 1
+            else:
+                # Session authorization alone does not prove the account can
+                # send messages: Telegram frozen accounts remain authorized.
+                await _send_saved_messages_probe(client)
+                await mark_active(item["phone"])
+                result["active"] += 1
+                result["active_ids"].append(phone)
+                result["checked_ids"].append(phone)
+                result["checked"] += 1
+                status = "active"
+                if was_frozen:
+                    result["newly_unfrozen"] += 1
+                    result["newly_unfrozen_ids"].append(phone)
 
         except Exception as exc:
             if is_frozen_error(exc):
-                # Account frozen/banned — do NOT mark expired; mark frozen
                 try:
                     await mark_frozen(item["phone"])
                 except Exception:
@@ -331,8 +344,8 @@ async def refresh_all_sessions(on_progress=None) -> dict:
                 else:
                     result["frozen"] += 1
                     result["frozen_ids"].append(phone)
-                    result["checked"] += 1
                     result["checked_ids"].append(phone)
+                    result["checked"] += 1
                     status = "frozen"
             elif is_authentication_error(exc):
                 try:
@@ -345,16 +358,18 @@ async def refresh_all_sessions(on_progress=None) -> dict:
                 else:
                     result["expired"] += 1
                     result["expired_ids"].append(phone)
-                    result["checked"] += 1
                     result["checked_ids"].append(phone)
+                    result["checked"] += 1
                     status = "expired"
             else:
-                # Network/API/rate-limit failures — leave stored status untouched
+                # Do not turn rate limits, connectivity problems, Telegram
+                # server errors, or peer restrictions into false FROZEN IDs.
                 result["errors"] += 1
                 result["error_ids"].append(phone)
                 status = "error"
                 logging.warning("Temporary refresh failure for %s: %s", phone, exc)
 
+        finally:
             if client is not None:
                 try:
                     if client_type == "pyrogram":
@@ -364,11 +379,10 @@ async def refresh_all_sessions(on_progress=None) -> dict:
                 except Exception:
                     pass
 
-        finally:
             if on_progress:
                 try:
                     await on_progress(index, total, phone, status)
                 except Exception:
-                    pass
+                    logging.exception("Refresh progress callback failed for %s", phone)
 
     return result
