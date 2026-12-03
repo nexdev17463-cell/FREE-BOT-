@@ -983,6 +983,27 @@ async def edit_refresh_summary(ctx, chat_id: int, message_id: int, result: dict)
                 raise RuntimeError(data.get("description", "Rich summary edit failed"))
 
 
+def _target_info_extra_html(info: dict) -> str:
+    """HTML rows shared by join/leave progress and completion views."""
+    info = info or {}
+    username = str(info.get("username") or "Unknown")
+    link = str(info.get("link") or "Unknown")
+    id_link = str(info.get("id_link") or "Unknown")
+    link_value = (
+        f'<a href="{html.escape(link, quote=True)}">{html.escape(link)}</a>'
+        if link.startswith(("https://", "http://")) else html.escape(link)
+    )
+    id_link_value = (
+        f'<a href="{html.escape(id_link, quote=True)}">{html.escape(id_link)}</a>'
+        if id_link.startswith("tg://") else html.escape(id_link)
+    )
+    return (
+        f"<tr><td>👤 <b>Username</b></td><td>{html.escape(username)}</td></tr>"
+        f"<tr><td>🔗 <b>Link</b></td><td>{link_value}</td></tr>"
+        f"<tr><td>🆔 <b>ID Link</b></td><td>{id_link_value}</td></tr>"
+    )
+
+
 def build_join_summary_blocks(join_result: dict, total: int, target: str, target_info: dict = None) -> list:
     rows = [
         ("✅ Joined",        join_result["joined"],  "success", "join_view:joined"),
@@ -2262,11 +2283,19 @@ def _target_info_table(info: dict, target_raw: str, sessions_active: int = None,
     }
     type_label = type_labels.get(info.get("type", "unknown"), "❔ Unknown")
     name = html.escape(str(info.get("name") or "—"))
-    entity_id = str(info.get("id") or "—")
+    entity_id = str(info.get("id") or "Unknown")
+    username = html.escape(str(info.get("username") or "Unknown"))
+    link = str(info.get("link") or "Unknown")
+    id_link = str(info.get("id_link") or "Unknown")
+    link_value = f'<a href="{html.escape(link, quote=True)}">{html.escape(link)}</a>' if link.startswith(("https://", "http://")) else html.escape(link)
+    id_link_value = f'<a href="{html.escape(id_link, quote=True)}">{html.escape(id_link)}</a>' if id_link.startswith("tg://") else html.escape(id_link)
     rows = (
         f"<tr><td>📌 <b>Name</b></td><td><b>{name}</b></td></tr>"
         f"<tr><td>🆔 <b>ID</b></td><td><code>{html.escape(entity_id)}</code></td></tr>"
         f"<tr><td>🏷️ <b>Type</b></td><td>{type_label}</td></tr>"
+        f"<tr><td>👤 <b>Username</b></td><td>{username}</td></tr>"
+        f"<tr><td>🔗 <b>Link</b></td><td>{link_value}</td></tr>"
+        f"<tr><td>🆔 <b>ID Link</b></td><td>{id_link_value}</td></tr>"
     )
     if info.get("entity_kind") in ("group", "channel") and sessions_active is not None:
         rows += f"<tr><td>✅ <b>Joined IDs</b></td><td><b>{sessions_joined if sessions_joined is not None else '—'}</b> / <b>{sessions_active}</b></td></tr>"
