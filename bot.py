@@ -2167,13 +2167,18 @@ async def _resolve_target_info(bot, target: str, allow_session_username: bool = 
         try:
             from session_manager import build_client, get_all_sessions
             from telethon.tl.functions.messages import CheckChatInviteRequest
-            from telethon.tl.types import ChatInviteAlready, ChatInvitePeek
-            from telethon.utils import get_peer_id
         except Exception as exc:
             logging.warning("Private invite metadata dependencies unavailable: %s", exc)
             return result
 
-        for sdata in await get_all_sessions():
+        try:
+            invite_sessions = await get_all_sessions()
+        except Exception as exc:
+            logging.warning("Could not load saved sessions for invite check: %s", exc)
+            result["verification_error"] = "Saved sessions could not be loaded"
+            return result
+
+        for sdata in invite_sessions:
             client = None
             is_pyro = sdata.get("client_type", "telethon") == "pyrogram"
             try:
@@ -2283,7 +2288,14 @@ async def _resolve_target_info(bot, target: str, allow_session_username: bool = 
         logging.warning("Saved-session target lookup dependencies unavailable: %s", exc)
         return result
 
-    for sdata in await get_all_sessions():
+    try:
+        lookup_sessions = await get_all_sessions()
+    except Exception as exc:
+        logging.warning("Could not load saved sessions for target lookup: %s", exc)
+        result["verification_error"] = "Saved sessions could not be loaded"
+        return result
+
+    for sdata in lookup_sessions:
         client = None
         is_pyro = sdata.get("client_type", "telethon") == "pyrogram"
         try:
