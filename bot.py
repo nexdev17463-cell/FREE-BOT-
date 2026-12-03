@@ -925,6 +925,8 @@ async def status_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "📊 <b>ACCOUNT STATUS</b>\n\n"
         f"🟢 Active: <code>{counts['active']}</code>\n"
         f"🔴 Expired: <code>{counts['expired']}</code>\n"
+        f"🧊 Frozen: <code>{counts['frozen']}</code>\n"
+        f"⚠️ Check Error: <code>{counts['errors']}</code>\n"
         f"📦 Total: <code>{counts['total']}</code>"
     )
     message_id = await _rich_send_blocks_new(
@@ -2155,7 +2157,7 @@ async def _resolve_target_info(bot, target: str, allow_session_username: bool = 
         result["username"] = ("@" + username.lstrip("@")) if username else None
         if username:
             result["link"] = "https://t.me/" + username.lstrip("@")
-        elif invite_match:
+        elif invite_match or raw.startswith(("https://", "http://")):
             result["link"] = raw
         if kind in ("user", "bot") and entity_id is not None:
             result["id_link"] = f"tg://openmessage?user_id={entity_id}"
