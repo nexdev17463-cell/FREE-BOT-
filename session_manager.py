@@ -81,6 +81,8 @@ async def save_session(user_id: int, phone: str, session_string: str,
         "owner": user_id,
         "active": True,
         "frozen": False,
+        "health_error": False,
+        "last_status_error": None,
         "client_type": client_type,
         "status_checked_at": datetime.now(timezone.utc),
     }
@@ -108,7 +110,7 @@ async def get_all_status_sessions() -> list[dict]:
 
 async def get_all_sessions() -> list[dict]:
     """Return only truly active (not expired, not frozen) sessions."""
-    return await get_db().sessions.find({"active": True, "frozen": {"$ne": True}}).to_list(length=None)
+    return await get_db().sessions.find({"active": True, "frozen": {"$ne": True}, "health_error": {"$ne": True}}).to_list(length=None)
 
 
 async def get_session_by_phone(phone: str) -> dict | None:
@@ -125,7 +127,7 @@ async def get_session_by_phone(phone: str) -> dict | None:
 
 
 async def get_user_sessions(user_id: int) -> list[dict]:
-    return await get_db().sessions.find({"owner": user_id, "active": True}).to_list(length=None)
+    return await get_db().sessions.find({"owner": user_id, "active": True, "frozen": {"$ne": True}, "health_error": {"$ne": True}}).to_list(length=None)
 
 
 async def delete_session(phone: str, user_id: int) -> bool:
@@ -147,7 +149,8 @@ async def delete_session(phone: str, user_id: int) -> bool:
 async def mark_expired(phone: str):
     await get_db().sessions.update_one(
         {"phone": phone},
-        {"$set": {"active": False, "frozen": False,
+        {"$set": {"active": False, "frozen": False, "health_error": False,
+                  "last_status_error": None,
                   "status_checked_at": datetime.now(timezone.utc)}}
     )
 
@@ -155,7 +158,8 @@ async def mark_expired(phone: str):
 async def mark_active(phone: str):
     await get_db().sessions.update_one(
         {"phone": phone},
-        {"$set": {"active": True, "frozen": False,
+        {"$set": {"active": True, "frozen": False, "health_error": False,
+                  "last_status_error": None,
                   "status_checked_at": datetime.now(timezone.utc)}}
     )
 
@@ -164,16 +168,29 @@ async def mark_frozen(phone: str):
     """Mark a session as frozen (account banned/restricted by Telegram)."""
     await get_db().sessions.update_one(
         {"phone": phone},
-        {"$set": {"frozen": True, "active": False,
+        {"$set": {"frozen": True, "active": False, "health_error": False,
+                  "last_status_error": None,
                   "frozen_at": datetime.now(timezone.utc),
                   "status_checked_at": datetime.now(timezone.utc)}}
+    )
+
+
+async def mark_check_error(phone: str, error: str):
+    """Mark the last health check inconclusive without calling the account frozen or expired."""
+    await get_db().sessions.update_one(
+        {"phone": phone},
+        {"$set": {
+            "health_error": True,
+            "last_status_error": str(error)[:500],
+            "status_checked_at": datetime.now(timezone.utc),
+        }}
     )
 
 
 async def get_expired_sessions() -> list[dict]:
     """Return sessions that are explicitly marked expired (not frozen)."""
     return await get_db().sessions.find(
-        {"active": False, "frozen": {"$ne": True}}
+        {"active": False, "frozen": {"$ne": True}, "health_error": {"$ne": True}}
     ).sort("phone", 1).to_list(length=None)
 
 
@@ -187,16 +204,16 @@ async def get_frozen_sessions() -> list[dict]:
 async def delete_expired_session(phone: str) -> int:
     """Permanently delete all session documents for a phone only if it is expired."""
     sessions = get_db().sessions
-    expired = await sessions.find_one({"phone": phone, "active": False}, {"_id": 1})
+    expired = await sessions.find_one({"phone": phone, "active": False, "frozen": {"$ne": True}, "health_error": {"$ne": True}}, {"_id": 1})
     if not expired:
         return 0
-    result = await sessions.delete_many({"phone": phone})
+    result = await sessions.delete_many({"phone": phone, "frozen": {"$ne": True}, "health_error": {"$ne": True}})
     return result.deleted_count
 
 
 async def delete_all_expired_sessions() -> int:
     """Permanently delete only session documents explicitly marked as expired (not frozen)."""
-    result = await get_db().sessions.delete_many({"active": False, "frozen": {"$ne": True}})
+    result = await get_db().sessions.delete_many({"active": False, "frozen": {"$ne": True}, "health_error": {"$ne": True}})
     return result.deleted_count
 
 
@@ -205,11 +222,11 @@ async def get_total_count() -> int:
 
 
 async def get_active_count() -> int:
-    return await get_db().sessions.count_documents({"active": True, "frozen": {"$ne": True}})
+    return await get_db().sessions.count_documents({"active": True, "frozen": {"$ne": True}, "health_error": {"$ne": True}})
 
 
 async def get_expired_count() -> int:
-    return await get_db().sessions.count_documents({"active": False, "frozen": {"$ne": True}})
+    return await get_db().sessions.count_documents({"active": False, "frozen": {"$ne": True}, "health_error": {"$ne": True}})
 
 
 async def get_frozen_count() -> int:
@@ -355,6 +372,11 @@ async def refresh_all_sessions(on_progress=None) -> dict:
             else:
                 # Do not turn rate limits, connectivity problems, Telegram
                 # server errors, or peer restrictions into false FROZEN IDs.
+                # Also ensure an inconclusive record is not shown/used as ACTIVE.
+                try:
+                    await mark_check_error(item["phone"], f"{type(exc).__name__}: {exc}")
+                except Exception:
+                    logging.exception("Could not persist check-error status for %s", phone)
                 result["errors"] += 1
                 result["error_ids"].append(phone)
                 status = "error"
