@@ -207,7 +207,7 @@ async def delete_expired_session(phone: str) -> int:
     expired = await sessions.find_one({"phone": phone, "active": False, "frozen": {"$ne": True}, "health_error": {"$ne": True}}, {"_id": 1})
     if not expired:
         return 0
-    result = await sessions.delete_many({"phone": phone, "frozen": {"$ne": True}, "health_error": {"$ne": True}})
+    result = await sessions.delete_many({"phone": phone, "active": False, "frozen": {"$ne": True}, "health_error": {"$ne": True}})
     return result.deleted_count
 
 
