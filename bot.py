@@ -2006,55 +2006,105 @@ async def _run_report_task(
 # ── Link/target resolve helper (for /join, /leave, /report) ─────────────────
 async def _resolve_target_info(bot, target: str) -> dict:
     """
-    Resolve a Telegram link/username/user_id to metadata dict.
-    Returns dict with keys: valid, expired_link, type, name, id, is_private, entity_kind
-    entity_kind: "group" | "channel" | "user" | "bot" | "unknown"
+    Resolve public targets with the Bot API and private invite links with an
+    authorized saved user session. Invite inspection is read-only: it never
+    imports/joins the invite. Returns the metadata shape used by join/leave UI.
     """
     import re as _re
+
     result = {
         "valid": False, "expired_link": False,
         "type": None, "name": None, "id": None,
         "is_private": False, "entity_kind": "unknown",
-        "joined_count": None,  # how many of our sessions are in this chat
+        "joined_count": None,
     }
     t = target.strip()
 
-    # Check for private invite link first
-    _invite_re = _re.compile(r"(?:https?://)?(?:www\.)?t\.me/\+([a-zA-Z0-9_-]+)")
-    _joinchat_re = _re.compile(r"(?:https?://)?(?:www\.)?t\.me/joinchat/([a-zA-Z0-9_-]+)")
-
-    is_invite = bool(_invite_re.match(t) or _joinchat_re.match(t))
-
-    if is_invite:
-        # Validate invite link via bot API
+    invite_match = _re.match(
+        r"(?:https?://)?(?:www\\.)?t\\.me/(?:\\+|joinchat/)([a-zA-Z0-9_-]+)$",
+        t,
+    )
+    if invite_match:
+        invite_hash = invite_match.group(1)
+        # Bot API getChat does not resolve invite URLs. Ask an already
+        # authorized saved account to inspect the invite without joining it.
         try:
-            m = _invite_re.match(t) or _joinchat_re.match(t)
-            invite_hash = m.group(1) if m else None
-            if not invite_hash:
-                result["expired_link"] = True
-                return result
-            # Try get_chat with the full invite link
-            chat = await bot.get_chat(t)
-            result["valid"] = True
-            result["is_private"] = True
-            result["name"] = chat.title or "Unknown"
-            result["id"] = chat.id
-            result["entity_kind"] = "channel" if getattr(chat, "type", None) in ("channel", "supergroup") else "group"
-            result["type"] = "private_channel" if result["entity_kind"] == "channel" else "private_group"
+            from session_manager import build_client, get_all_sessions
+            from telethon.tl.functions.messages import CheckChatInviteRequest
+            from telethon.utils import get_peer_id
         except Exception as exc:
-            err_str = str(exc).lower()
-            if any(tok in err_str for tok in ("expired", "invalid", "not found", "400")):
-                result["expired_link"] = True
-            else:
-                result["expired_link"] = True
+            logging.warning("Invite metadata dependencies unavailable: %s", exc)
+            return result
+
+        for sdata in await get_all_sessions():
+            client = None
+            is_pyro = sdata.get("client_type", "telethon") == "pyrogram"
+            try:
+                client = await build_client(sdata)
+                if is_pyro:
+                    await client.start()
+                    if await client.get_me() is None:
+                        continue
+                    from pyrogram.raw.functions.messages import CheckChatInvite
+                    invite_info = await client.invoke(CheckChatInvite(hash=invite_hash))
+                else:
+                    await client.connect()
+                    if not await client.is_user_authorized():
+                        continue
+                    invite_info = await client(CheckChatInviteRequest(hash=invite_hash))
+
+                # ChatInviteAlready / ChatInvitePeek expose a chat; a plain
+                # ChatInvite exposes title and channel flags without membership.
+                chat = getattr(invite_info, "chat", None)
+                title = getattr(chat, "title", None) or getattr(invite_info, "title", None)
+                broadcast = bool(
+                    getattr(chat, "broadcast", False)
+                    or getattr(invite_info, "broadcast", False)
+                )
+                if chat is not None:
+                    try:
+                        resolved_id = int(chat.id) if is_pyro else int(get_peer_id(chat))
+                    except Exception:
+                        resolved_id = None
+                else:
+                    resolved_id = None
+
+                result["valid"] = True
+                result["is_private"] = True
+                result["name"] = title or "Private Telegram Chat"
+                result["id"] = resolved_id
+                result["entity_kind"] = "channel" if broadcast else "group"
+                result["type"] = "private_channel" if broadcast else "private_group"
+                return result
+
+            except Exception as exc:
+                error_text = (type(exc).__name__ + " " + str(exc)).lower()
+                if any(token in error_text for token in (
+                    "invitehashinvalid", "invite_hash_invalid",
+                    "invitehashexpired", "invite_hash_expired",
+                    "invite_hash_empty",
+                )):
+                    result["expired_link"] = True
+                    return result
+                # One account may not have access to the invite. Try the next
+                # authorized account; do not mark the invite invalid yet.
+                logging.debug("Invite metadata lookup failed for %s: %s", sdata.get("phone"), exc)
+            finally:
+                if client is not None:
+                    try:
+                        if is_pyro:
+                            await client.stop()
+                        else:
+                            await client.disconnect()
+                    except Exception:
+                        pass
         return result
 
-    # Public username/link or message link
-    _msg_link_private = _re.match(r"https?://t\.me/c/(\d+)/(\d+)", t)
-    _msg_link_public  = _re.match(r"https?://t\.me/([a-zA-Z0-9_]{5,})/(\d+)", t)
-    _pub_link         = _re.match(r"https?://t\.me/([a-zA-Z0-9_]{5,})$", t)
+    # Public username/link, message link, or numeric chat ID.
+    _msg_link_private = _re.match(r"https?://t\\.me/c/(\\d+)/(\\d+)", t)
+    _msg_link_public = _re.match(r"https?://t\\.me/([a-zA-Z0-9_]{5,})/(\\d+)", t)
+    _pub_link = _re.match(r"https?://t\\.me/([a-zA-Z0-9_]{5,})$", t)
 
-    query = None
     if _msg_link_private:
         query = int("-100" + _msg_link_private.group(1))
     elif _msg_link_public:
@@ -2063,7 +2113,7 @@ async def _resolve_target_info(bot, target: str) -> dict:
         query = "@" + _pub_link.group(1)
     elif t.startswith("@"):
         query = t
-    elif _re.match(r"^-?\d+$", t):
+    elif _re.match(r"^-?\\d+$", t):
         query = int(t)
     elif _re.match(r"^[a-zA-Z][a-zA-Z0-9_]{4,}$", t):
         query = "@" + t
@@ -2073,10 +2123,14 @@ async def _resolve_target_info(bot, target: str) -> dict:
     try:
         chat = await bot.get_chat(query)
         result["valid"] = True
-        result["name"] = getattr(chat, "title", None) or getattr(chat, "first_name", None) or "Unknown"
+        result["name"] = (
+            getattr(chat, "title", None)
+            or getattr(chat, "first_name", None)
+            or "Unknown"
+        )
         result["id"] = chat.id
         chat_type = getattr(chat, "type", "unknown")
-        if chat_type in ("channel",):
+        if chat_type == "channel":
             result["entity_kind"] = "channel"
             result["is_private"] = not bool(getattr(chat, "username", None))
             result["type"] = "private_channel" if result["is_private"] else "public_channel"
@@ -2084,15 +2138,10 @@ async def _resolve_target_info(bot, target: str) -> dict:
             result["entity_kind"] = "group"
             result["is_private"] = not bool(getattr(chat, "username", None))
             result["type"] = "private_group" if result["is_private"] else "public_group"
-        elif chat_type in ("private",):
-            result["entity_kind"] = "user"
+        elif chat_type == "private":
+            result["entity_kind"] = "bot" if getattr(chat, "is_bot", False) else "user"
             result["is_private"] = True
-            result["type"] = "user"
-            username = getattr(chat, "username", None)
-            is_bot = getattr(chat, "is_bot", False)
-            if is_bot:
-                result["entity_kind"] = "bot"
-                result["type"] = "bot"
+            result["type"] = result["entity_kind"]
         else:
             result["entity_kind"] = "unknown"
             result["type"] = "unknown"
@@ -2100,10 +2149,8 @@ async def _resolve_target_info(bot, target: str) -> dict:
         err_str = str(exc).lower()
         if any(tok in err_str for tok in ("not found", "invalid", "400", "chat not found")):
             result["expired_link"] = True
-        else:
-            result["expired_link"] = True
+        logging.debug("Target metadata lookup failed for %s: %s", target, exc)
     return result
-
 
 def _target_info_table(info: dict, target_raw: str, sessions_active: int = None, sessions_joined: int = None) -> str:
     """Build a rich HTML table for target info."""
