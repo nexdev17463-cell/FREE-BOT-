@@ -2021,7 +2021,7 @@ async def _resolve_target_info(bot, target: str) -> dict:
     t = target.strip()
 
     invite_match = _re.match(
-        r"(?:https?://)?(?:www\\.)?t\\.me/(?:\\+|joinchat/)([a-zA-Z0-9_-]+)$",
+        r"(?:https?://)?(?:www\.)?t\.me/(?:\+|joinchat/)([a-zA-Z0-9_-]+)$",
         t,
     )
     if invite_match:
@@ -2101,9 +2101,9 @@ async def _resolve_target_info(bot, target: str) -> dict:
         return result
 
     # Public username/link, message link, or numeric chat ID.
-    _msg_link_private = _re.match(r"https?://t\\.me/c/(\\d+)/(\\d+)", t)
-    _msg_link_public = _re.match(r"https?://t\\.me/([a-zA-Z0-9_]{5,})/(\\d+)", t)
-    _pub_link = _re.match(r"https?://t\\.me/([a-zA-Z0-9_]{5,})$", t)
+    _msg_link_private = _re.match(r"https?://t\.me/c/(\d+)/(\d+)", t)
+    _msg_link_public = _re.match(r"https?://t\.me/([a-zA-Z0-9_]{5,})/(\d+)", t)
+    _pub_link = _re.match(r"https?://t\.me/([a-zA-Z0-9_]{5,})$", t)
 
     if _msg_link_private:
         query = int("-100" + _msg_link_private.group(1))
@@ -2113,7 +2113,7 @@ async def _resolve_target_info(bot, target: str) -> dict:
         query = "@" + _pub_link.group(1)
     elif t.startswith("@"):
         query = t
-    elif _re.match(r"^-?\\d+$", t):
+    elif _re.match(r"^-?\d+$", t):
         query = int(t)
     elif _re.match(r"^[a-zA-Z][a-zA-Z0-9_]{4,}$", t):
         query = "@" + t
