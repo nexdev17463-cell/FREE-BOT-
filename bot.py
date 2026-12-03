@@ -184,6 +184,7 @@ def status_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [btn("🔄 Refresh", "refresh_status")],
         [btn("🔴 Expired IDs", "expired_ids"), btn("🧊 Frozen IDs", "frozen_ids")],
+        [btn("⚠️ Check Errors", "error_ids")],
         [btn("🔙 Back", "back")],
     ])
 
@@ -191,7 +192,8 @@ def status_kb() -> InlineKeyboardMarkup:
 def status_view_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [btn("🟢 Active View", "status_view:active"), btn("🔴 Expired View", "status_view:expired")],
-        [btn("🧊 Frozen View", "status_view:frozen"), btn("📦 Total View", "status_view:total")],
+        [btn("🧊 Frozen View", "status_view:frozen"), btn("⚠️ Error View", "status_view:errors")],
+        [btn("📦 Total View", "status_view:total")],
         [btn("🔄 Refresh", "refresh_status"), btn("🔙 Back", "back")],
     ])
 
@@ -834,6 +836,7 @@ def build_status_summary_blocks(counts: dict):
         ("🟢 Active",  counts["active"],  "success", "status_view:active"),
         ("🔴 Expired", counts["expired"], "danger",  "status_view:expired"),
         ("🧊 Frozen",  counts.get("frozen", 0), "primary", "status_view:frozen"),
+        ("⚠️ Check Error", counts.get("errors", 0), "danger", "status_view:errors"),
         ("📦 Total",   counts["total"],  "primary", "status_view:total"),
     ]
     cells = [[
@@ -879,17 +882,20 @@ async def status_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         return
     records = await get_all_status_sessions()
     counts = {
-        "active":  sum(1 for item in records if item.get("active", False) and not item.get("frozen", False)),
-        "expired": sum(1 for item in records if not item.get("active", False) and not item.get("frozen", False)),
+        "active":  sum(1 for item in records if item.get("active", False) and not item.get("frozen", False) and not item.get("health_error", False)),
+        "expired": sum(1 for item in records if not item.get("active", False) and not item.get("frozen", False) and not item.get("health_error", False)),
         "frozen":  sum(1 for item in records if item.get("frozen", False)),
+        "errors":  sum(1 for item in records if item.get("health_error", False)),
         "total":   len(records),
     }
     cached = {
         "owner_id": update.effective_user.id,
         "counts": counts,
-        "active":  [item.get("phone", "Unknown") for item in records if item.get("active", False) and not item.get("frozen", False)],
-        "expired": [item.get("phone", "Unknown") for item in records if not item.get("active", False) and not item.get("frozen", False)],
+        "active":  [item.get("phone", "Unknown") for item in records if item.get("active", False) and not item.get("frozen", False) and not item.get("health_error", False)],
+        "expired": [item.get("phone", "Unknown") for item in records if not item.get("active", False) and not item.get("frozen", False) and not item.get("health_error", False)],
         "frozen":  [item.get("phone", "Unknown") for item in records if item.get("frozen", False)],
+        "errors":  [item.get("phone", "Unknown") for item in records if item.get("health_error", False)],
+        "error_details": {str(item.get("phone", "Unknown")): item.get("last_status_error", "Check inconclusive") for item in records if item.get("health_error", False)},
         "total":   [item.get("phone", "Unknown") for item in records],
     }
     rich_fallback = (
@@ -898,6 +904,7 @@ async def status_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         f"<tr><td>🟢 Active</td><td><b>{counts['active']}</b></td><td>ᴠɪᴇᴡ</td></tr>"
         f"<tr><td>🔴 Expired</td><td><b>{counts['expired']}</b></td><td>ᴠɪᴇᴡ</td></tr>"
         f"<tr><td>🧊 Frozen</td><td><b>{counts['frozen']}</b></td><td>ᴠɪᴇᴡ</td></tr>"
+        f"<tr><td>⚠️ Check Error</td><td><b>{counts['errors']}</b></td><td>ᴠɪᴇᴡ</td></tr>"
         f"<tr><td>📦 Total</td><td><b>{counts['total']}</b></td><td>ᴠɪᴇᴡ</td></tr></table>"
         "<footer>Session statistics</footer>"
     )
@@ -3197,13 +3204,16 @@ async def button_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             "active":  "🟢 ACTIVE ACCOUNTS",
             "expired": "🔴 EXPIRED ACCOUNTS",
             "frozen":  "🧊 FROZEN ACCOUNTS",
+            "errors":  "⚠️ CHECK-ERROR / UNVERIFIED ACCOUNTS",
             "total":   "📦 ALL SAVED ACCOUNTS",
         }
         if category not in titles:
             return
         ids = cached.get(category, [])
         body = "".join(
-            f"<p><b>{index}. <code>{html.escape(str(phone))}</code></b></p>"
+            f"<p><b>{index}. <code>{html.escape(str(phone))}</code></b>"
+            + (f"<br/><i>{html.escape(str(cached.get('error_details', {}).get(str(phone), 'Check inconclusive')))}</i>" if category == "errors" else "")
+            + "</p>"
             for index, phone in enumerate(ids, 1)
         ) if ids else "<p>No accounts found in this category.</p>"
         await send_rich_message(
@@ -3402,6 +3412,23 @@ async def button_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await send_rich_message(update, ctx, rich_body, InlineKeyboardMarkup([
             [btn("🔄 Refresh", "refresh_status")],
             [btn("🧊 Frozen IDs", "frozen_ids"), btn("🔙 Back", "status")],
+        ]), edit=True)
+        return
+
+    if data == "error_ids":
+        records = [item for item in await get_all_status_sessions() if item.get("health_error", False)]
+        body = "".join(
+            f"<tr><td>{i}</td><td><code>{html.escape(str(item.get('phone', '?')))}</code></td>"
+            f"<td>{html.escape(str(item.get('last_status_error') or 'Check inconclusive'))}</td></tr>"
+            for i, item in enumerate(records, 1)
+        )
+        rich_body = (
+            "<h1>⚠️ CHECK ERROR / UNVERIFIED SESSIONS</h1>"
+            "<p>These sessions could not be positively classified. They are not counted as Active, Expired, or Frozen.</p><hr/>"
+            + ("<table bordered striped><tr><th>#</th><th>PHONE</th><th>LAST ERROR</th></tr>" + body + "</table>" if body else "<p>No check-error sessions found.</p>")
+        )
+        await send_rich_message(update, ctx, rich_body, InlineKeyboardMarkup([
+            [btn("🔄 Retry Check", "refresh_status"), btn("🔙 Back", "status")],
         ]), edit=True)
         return
 
