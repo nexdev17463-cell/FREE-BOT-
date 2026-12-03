@@ -31,16 +31,10 @@ _AUTHENTICATION_ERROR_NAMES = frozenset({
 # Frozen / account-ban errors — account is restricted by Telegram but session key is still valid.
 # These must NOT mark session as expired; they go to the frozen list.
 _FROZEN_ERROR_NAMES = frozenset({
+    # Explicit Telegram frozen-account signals only. Generic restrictions,
+    # spam limits, peer restrictions, and flood waits are NOT frozen status.
     "AccountFrozenError",
     "AccountFrozen",
-    "AccountBannedError",
-    "AccountBanned",
-    "AccountRestricted",
-    "AccountRestrictedError",
-    "AccountSuspended",
-    "AccountSuspendedError",
-    "AccountKilledError",
-    "AccountKilled",
     "FrozenMethodInvalidError",
     "FrozenMethodInvalid",
     "FrozenParticipantMissingError",
@@ -68,9 +62,6 @@ def is_frozen_error(exc: Exception) -> bool:
         "frozen_participant_missing",
         "account_frozen",
         "account frozen",
-        "account_banned",
-        "account suspended",
-        "account restricted",
     )
     return any(tok in err_str for tok in frozen_tokens)
 
