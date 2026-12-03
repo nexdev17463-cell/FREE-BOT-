@@ -1177,6 +1177,8 @@ def build_leave_summary_blocks(leave_result: dict, total: int, target: str, targ
         [{"text": "👤 Username"}, {"text": str(info.get("username") or "Unknown")}],
         [{"text": "🔗 Link"}, {"text": str(info.get("link") or "Unknown")}],
         [{"text": "🆔 ID Link"}, {"text": str(info.get("id_link") or "Unknown")}],
+        [{"text": "📝 Join Approval"}, {"text": "Required" if info.get("request_needed") is True else "Not required" if info.get("request_needed") is False else "Unknown"}],
+        [{"text": "👥 Participants"}, {"text": str(info.get("participants_count") or "Unknown")}],
     ]
     return [
         {"type": "heading",  "size": 1, "text": "🚪 LEAVE COMPLETE"},
@@ -2337,6 +2339,8 @@ def _target_info_table(info: dict, target_raw: str, sessions_active: int = None,
         f"<tr><td>👤 <b>Username</b></td><td>{username}</td></tr>"
         f"<tr><td>🔗 <b>Link</b></td><td>{link_value}</td></tr>"
         f"<tr><td>🆔 <b>ID Link</b></td><td>{id_link_value}</td></tr>"
+        f"<tr><td>📝 <b>Join Approval</b></td><td>{'Required' if info.get('request_needed') is True else 'Not required' if info.get('request_needed') is False else 'Unknown'}</td></tr>"
+        f"<tr><td>👥 <b>Participants</b></td><td>{html.escape(str(info.get('participants_count') or 'Unknown'))}</td></tr>"
     )
     if info.get("entity_kind") in ("group", "channel") and sessions_active is not None:
         rows += f"<tr><td>✅ <b>Joined IDs</b></td><td><b>{sessions_joined if sessions_joined is not None else '—'}</b> / <b>{sessions_active}</b></td></tr>"
