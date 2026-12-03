@@ -1523,8 +1523,18 @@ async def _run_join_task(
             except Exception as exc:
                 logging.warning("Join progress update failed: %s", exc)
 
+    operation_target = target
+    if (
+        re.fullmatch(r"-?\d+", str(target).strip())
+        and info.get("username")
+        and info.get("entity_kind") in ("group", "channel")
+    ):
+        # A resolved public username carries the peer reference needed by
+        # clients that have not cached this numeric ID's access hash.
+        operation_target = info["username"]
+
     try:
-        join_result = await mass_join(sessions, target, progress_cb=cb)
+        join_result = await mass_join(sessions, operation_target, progress_cb=cb)
     except asyncio.CancelledError:
         stopped = True
         join_result = {"joined": 0, "already": 0, "request_sent": 0, "failed": 0, "joined_ids": [], "already_ids": [], "request_sent_ids": [], "failed_ids_arr": []}
@@ -1783,8 +1793,16 @@ async def _run_leave_task(
             except Exception as exc:
                 logging.warning("Leave progress update failed: %s", exc)
 
+    operation_target = target
+    if (
+        re.fullmatch(r"-?\d+", str(target).strip())
+        and info.get("username")
+        and info.get("entity_kind") in ("group", "channel")
+    ):
+        operation_target = info["username"]
+
     try:
-        leave_result = await mass_leave(sessions, target, progress_cb=cb)
+        leave_result = await mass_leave(sessions, operation_target, progress_cb=cb)
     except asyncio.CancelledError:
         stopped = True
         leave_result = {"leaved": 0, "no_member": 0, "failed": 0, "leaved_ids": [], "no_member_ids": [], "failed_ids": []}
