@@ -280,6 +280,9 @@ async def check_session_status(sdata: dict) -> str:
                     await client.stop()
                     return "expired"
             except Exception as auth_exc:
+                logging.warning("Pyrogram auth check failed for %s (%s): %s",
+                                sdata.get("phone", "Unknown"),
+                                type(auth_exc).__name__, auth_exc, exc_info=True)
                 await client.stop()
                 cls = _classify_exc(auth_exc)
                 return "expired" if cls == "expired" else "error"
@@ -294,6 +297,9 @@ async def check_session_status(sdata: dict) -> str:
                 await client.stop()
                 return "active"
             except Exception as send_exc:
+                logging.warning("Pyrogram Saved Messages check failed for %s (%s): %s",
+                                sdata.get("phone", "Unknown"),
+                                type(send_exc).__name__, send_exc, exc_info=True)
                 await client.stop()
                 cls = _classify_exc(send_exc)
                 if cls == "frozen":
@@ -310,6 +316,9 @@ async def check_session_status(sdata: dict) -> str:
             try:
                 authorized = await client.is_user_authorized()
             except Exception as auth_exc:
+                logging.warning("Telethon auth check failed for %s (%s): %s",
+                                sdata.get("phone", "Unknown"),
+                                type(auth_exc).__name__, auth_exc, exc_info=True)
                 await client.disconnect()
                 cls = _classify_exc(auth_exc)
                 return "expired" if cls in ("expired", "frozen") else "error"
@@ -328,6 +337,9 @@ async def check_session_status(sdata: dict) -> str:
                 await client.disconnect()
                 return "active"
             except Exception as send_exc:
+                logging.warning("Telethon Saved Messages check failed for %s (%s): %s",
+                                sdata.get("phone", "Unknown"),
+                                type(send_exc).__name__, send_exc, exc_info=True)
                 await client.disconnect()
                 cls = _classify_exc(send_exc)
                 if cls == "frozen":
@@ -344,6 +356,9 @@ async def check_session_status(sdata: dict) -> str:
                 return "error"
 
     except Exception as outer_exc:
+        logging.warning("Session check failed for %s (%s): %s",
+                        sdata.get("phone", "Unknown"),
+                        type(outer_exc).__name__, outer_exc, exc_info=True)
         # Connection-level failure
         if client is not None:
             try:
