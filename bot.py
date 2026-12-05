@@ -5446,7 +5446,6 @@ def main():
         logging.info("Background hourly refresh task started.")
 
         await app.bot.set_my_commands([
-                 await app.bot.set_my_commands([
             BotCommand("start",          "Open the bot menu"),
             BotCommand("host",           "Connect your Telegram account"),
             BotCommand("addsession",     "Add a session via string"),
