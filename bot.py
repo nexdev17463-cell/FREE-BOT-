@@ -2115,6 +2115,7 @@ async def _run_report_task(
         "failed": result.get("failed_ids_arr", []),
         "expired": result.get("expired_ids_arr", []),
         "total_list": all_phones,
+        "target_info": target_info or {},
     }
     try:
         await edit_report_summary(ctx, chat_id, msg_id, result, target, total_ids, count, target_info)
@@ -3821,6 +3822,13 @@ async def button_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 await q.answer("Could not restore summary.", show_alert=True)
             return
         category = data.split(":", 1)[1]
+        if category == "target_info":
+            info_html = _target_info_table(cached.get("target_info", {}), cached.get("target", "Unknown"))
+            await send_rich_message(
+                update, ctx, f"<h1>🎯 TARGET INFO</h1><hr/>{info_html}",
+                InlineKeyboardMarkup([[btn("🔙 Back", "report_summary")]]), edit=True
+            )
+            return
         titles = {
             "success": "✅ SUCCESS ACCOUNTS",
             "failed":  "❌ FAILED ACCOUNTS",
@@ -4069,7 +4077,7 @@ async def button_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         )
         return REPORT_TARGET
 
-    if data.startswith("report_preview:"):
+    if data.startswith("report_preview:") and data not in ("report_preview:back_target", "report_preview:back_confirm"):
         t = tmp.get(uid, {})
         info = t.get("_info") or {}
         target = t.get("target", "Unknown")
@@ -4784,7 +4792,7 @@ async def recv_count(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     for field, value in report_detail_rows:
         report_detail_cells.append([
             {"text": field},
-            {"text": [{"type": "text", "text": str(value)[:160]}]},
+            {"text": str(value)[:160]},
             {"text": [{"type": "button", "button": {
                 "text": "ᴠɪᴇᴡ", "style": "primary",
                 "callback_data": "report_preview:report_details",
