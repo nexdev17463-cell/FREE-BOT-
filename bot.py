@@ -5345,6 +5345,13 @@ async def track_bot_group_membership(update: Update, ctx: ContextTypes.DEFAULT_T
         logging.info("Removed broadcast group %s (%s)", chat.title, chat.id)
 
 
+async def track_group_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """Also discover groups the bot was already in before broadcast tracking was deployed."""
+    chat = update.effective_chat
+    if chat and chat.type in ("group", "supergroup"):
+        await remember_broadcast_chat(chat)
+
+
 def main():
     app = ApplicationBuilder().token(BOT_TOKEN).build()
 
@@ -5402,6 +5409,7 @@ def main():
     app.add_handler(CommandHandler("broadcast",      broadcast_cmd))
     app.add_handler(conv)
     app.add_handler(ChatMemberHandler(track_bot_group_membership, ChatMemberHandler.MY_CHAT_MEMBER), group=1)
+    app.add_handler(MessageHandler(filters.ChatType.GROUPS, track_group_message), group=1)
     app.add_handler(CommandHandler("cancel",         cancel_flow))
     app.add_handler(CallbackQueryHandler(button_handler))
 
