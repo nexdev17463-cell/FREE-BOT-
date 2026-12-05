@@ -1165,7 +1165,7 @@ def build_leave_summary_blocks(leave_result: dict, total: int, target: str, targ
         ])
     info        = target_info or {}
     entity_name = str(info.get("name") or target)
-    info_cells  = _build_info_cells(info, target)
+    info_cells  = _build_info_cells(info, target, "leave_view:target_info")
     return [
         {"type": "heading",  "size": 1, "text": "🚪 LEAVE COMPLETE"},
         {"type": "paragraph","text": f"All accounts processed for {entity_name}"},
