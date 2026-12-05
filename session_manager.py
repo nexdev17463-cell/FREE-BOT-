@@ -180,6 +180,20 @@ async def delete_session(phone: str, user_id: int) -> bool:
     return False
 
 
+async def delete_active_session_by_phone(phone: str) -> bool:
+    """Delete a matching active session regardless of which user owns it."""
+    wanted = "".join(ch for ch in str(phone) if ch.isdigit())
+    if not wanted:
+        return False
+    cursor = get_db().sessions.find({"active": True})
+    async for item in cursor:
+        stored = "".join(ch for ch in str(item.get("phone", "")) if ch.isdigit())
+        if stored == wanted:
+            result = await get_db().sessions.delete_one({"_id": item["_id"], "active": True})
+            return result.deleted_count > 0
+    return False
+
+
 async def mark_expired(phone: str):
     await get_db().sessions.update_one(
         {"phone": phone},
