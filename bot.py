@@ -976,8 +976,8 @@ async def edit_refresh_summary(ctx, chat_id: int, message_id: int, result: dict)
                 raise RuntimeError(data.get("description", "Rich summary edit failed"))
 
 
-def _build_info_cells(info: dict, target: str) -> list:
-    """Build rich-block cells for the target info table (all fields, Unknown when missing)."""
+def _build_info_cells(info: dict, target: str, callback: str) -> list:
+    """Build target info rows with a Status-style VIEW button in every DETAILS cell."""
     _TYPE_LABELS = {
         "public_group":   "🌐 Public Group",
         "private_group":  "🔒 Private Group",
@@ -996,18 +996,28 @@ def _build_info_cells(info: dict, target: str) -> list:
     id_link  = info.get("id_link") or _U
     ekind    = info.get("entity_kind", "unknown")
 
-    cells = [
-        [{"text": "FIELD", "is_header": True}, {"text": "VALUE", "is_header": True}],
-        [{"text": "📌 Name"},     {"text": [{"type": "bold",   "text": name}]}],
-        [{"text": "🆔 ID"},       {"text": [{"type": "code",   "text": eid}]}],
-        [{"text": "🏷️ Type"},    {"text": typ}],
-        [{"text": "👤 Username"}, {"text": [{"type": "code",   "text": uname}] if uname != _U else [{"type": "italic", "text": _U}]}],
-        [{"text": "🔗 Link"},     {"text": [{"type": "text_url", "url": link, "text": link}] if link != _U else [{"type": "italic", "text": _U}]}],
-    ]
+    def view_cell():
+        return {"text": [{"type": "button", "button": {
+            "text": "ᴠɪᴇᴡ", "style": "primary", "callback_data": callback,
+        }}], "align": "center"}
+
+    cells = [[
+        {"text": "FIELD", "is_header": True},
+        {"text": "VALUE", "is_header": True},
+        {"text": "DETAILS", "is_header": True, "align": "center"},
+    ]]
+    cells.extend([
+        [{"text": "📌 Name"},     {"text": [{"type": "bold",   "text": name}]}, view_cell()],
+        [{"text": "🆔 ID"},       {"text": [{"type": "code",   "text": eid}]}, view_cell()],
+        [{"text": "🏷️ Type"},    {"text": typ}, view_cell()],
+        [{"text": "👤 Username"}, {"text": [{"type": "code",   "text": uname}] if uname != _U else [{"type": "italic", "text": _U}]}, view_cell()],
+        [{"text": "🔗 Link"},     {"text": [{"type": "text_url", "url": link, "text": link}] if link != _U else [{"type": "italic", "text": _U}]}, view_cell()],
+    ])
     if ekind in ("user", "bot"):
         cells.append([
             {"text": "📲 ID Link"},
             {"text": [{"type": "text_url", "url": id_link, "text": id_link}] if id_link != _U else [{"type": "italic", "text": _U}]},
+            view_cell(),
         ])
     return cells
 
@@ -1035,7 +1045,7 @@ def build_join_summary_blocks(join_result: dict, total: int, target: str, target
         ])
     info        = target_info or {}
     entity_name = str(info.get("name") or target)
-    info_cells  = _build_info_cells(info, target)
+    info_cells  = _build_info_cells(info, target, "join_view:target_info")
     return [
         {"type": "heading", "size": 1, "text": "✅ JOIN COMPLETE"},
         {"type": "paragraph", "text": f"All accounts processed for {entity_name}"},
@@ -1094,7 +1104,7 @@ def build_report_summary_blocks(result: dict, target: str, total_ids: int, count
 
     info        = target_info or {}
     entity_name = str(info.get("name") or target)
-    info_cells  = _build_info_cells(info, target)
+    info_cells  = _build_info_cells(info, target, "leave_view:target_info")
 
     blocks = [
         {"type": "heading",  "size": 1, "text": "📊 REPORT COMPLETE"},
@@ -1677,6 +1687,7 @@ async def _run_join_task(
         "request_sent": join_result.get("request_sent_ids", []),
         "failed": join_result.get("failed_ids_arr", []),
         "total_list": all_phones,
+        "target_info": target_info or {},
     }
     info = target_info or {}
     entity_name_fin = html.escape(str(info.get("name") or target))
@@ -1891,6 +1902,7 @@ async def _run_leave_task(
         "no_member": leave_result.get("no_member_ids", []),
         "failed": leave_result.get("failed_ids", []),
         "total_list": all_phones,
+        "target_info": target_info or {},
     }
     try:
         await edit_leave_summary(ctx, chat_id, msg_id, leave_result, total, target, target_info)
@@ -3755,6 +3767,13 @@ async def button_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 await q.answer("Could not restore summary.", show_alert=True)
             return
         category = data.split(":", 1)[1]
+        if category == "target_info":
+            info_html = _target_info_table(cached.get("target_info", {}), cached.get("target", "Unknown"))
+            await send_rich_message(
+                update, ctx, f"<h1>🎯 TARGET INFO</h1><hr/>{info_html}",
+                InlineKeyboardMarkup([[btn("🔙 Back", "join_summary")]]), edit=True
+            )
+            return
         titles = {
             "joined":  "✅ JOINED ACCOUNTS",
             "already": "🔄 ALREADY MEMBER",
@@ -3833,6 +3852,13 @@ async def button_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 await q.answer("Could not restore summary.", show_alert=True)
             return
         category = data.split(":", 1)[1]
+        if category == "target_info":
+            info_html = _target_info_table(cached.get("target_info", {}), cached.get("target", "Unknown"))
+            await send_rich_message(
+                update, ctx, f"<h1>🎯 TARGET INFO</h1><hr/>{info_html}",
+                InlineKeyboardMarkup([[btn("🔙 Back", "leave_summary")]]), edit=True
+            )
+            return
         titles = {
             "leaved":    "🟢 LEAVED ACCOUNTS",
             "no_member": "🟡 NOT MEMBER ACCOUNTS",
