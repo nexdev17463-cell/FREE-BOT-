@@ -29,8 +29,24 @@ jobs:
         env:
           RAILWAY_URL: ${{ secrets.RAILWAY_API_URL }}
         run: |
-          sed -i "s|window.__RAILWAY_URL = \"\"|window.__RAILWAY_URL = \"${RAILWAY_URL}\"|g" miniapp/index.html
-          sed -i "s|window.__RAILWAY_URL || \"\"|\"${RAILWAY_URL}\" || window.__RAILWAY_URL|g" miniapp/index.html
+          python3 - <<'EOF'
+          import os, pathlib
+          
+          url   = os.environ["RAILWAY_URL"].rstrip("/")
+          path  = pathlib.Path("miniapp/index.html")
+          html  = path.read_text(encoding="utf-8")
+          
+          html  = html.replace(
+              'window.__RAILWAY_URL = ""',
+              f'window.__RAILWAY_URL = "{url}"'
+          )
+          html  = html.replace(
+              'window.__RAILWAY_URL || ""',
+              f'"{url}" || window.__RAILWAY_URL'
+          )
+          path.write_text(html, encoding="utf-8")
+          print(f"Injected: {url}")
+          EOF
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
