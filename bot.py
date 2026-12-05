@@ -15,7 +15,7 @@ from telegram.ext import (
     MessageHandler, ConversationHandler, ContextTypes, filters
 )
 from telegram.constants import ParseMode
-from config import BOT_TOKEN, API_ID, API_HASH, OWNER_ID, OWNER_USERNAME, BOT_DOMAIN
+from config import BOT_TOKEN, API_ID, API_HASH, OWNER_ID, OWNER_USERNAME, BOT_DOMAIN, MINIAPP_WEB_URL
 from session_manager import (
     save_session, get_all_sessions, delete_session,
     get_total_count, get_active_count, get_expired_count,
@@ -23,7 +23,9 @@ from session_manager import (
     get_all_status_sessions, refresh_all_sessions,
     delete_expired_session, delete_all_expired_sessions,
     delete_active_session_by_phone, save_session_2fa, mark_frozen,
+    create_view_token,
 )
+from web_api import health_handler, qr_login_handler
 from access_manager import (
     is_owner, is_sudo, is_added_owner, is_any_owner,
     remember_user, add_sudo, remove_sudo, remove_all_sudos, list_access_users,
@@ -2712,7 +2714,9 @@ async def session_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if not await require_access(update, ctx):
         return
     from session_manager import get_user_sessions
-    sessions = await get_user_sessions(update.effective_user.id)
+    uid      = update.effective_user.id
+    sessions = await get_user_sessions(uid)
+
     rows = "".join(
         f"<tr><td>{i}</td><td><code>{html.escape(str(item.get('phone','?')))}</code></td></tr>"
         for i, item in enumerate(sessions, 1)
@@ -2723,7 +2727,25 @@ async def session_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
            if rows else "<p>There are no saved sessions yet.</p>")
         + "<footer>Only sessions linked to your account are listed here.</footer>"
     )
-    await send_rich_message(update, ctx, rich, main_menu_kb())
+
+    # Build keyboard: one View WebApp button per active session
+    keyboard_rows = []
+    if MINIAPP_WEB_URL and sessions:
+        for item in sessions:
+            phone      = item.get("phone", "")
+            view_token = create_view_token(phone, uid)
+            view_url   = f"{MINIAPP_WEB_URL}?token={view_token}"
+            keyboard_rows.append([
+                InlineKeyboardButton(
+                    f"👁 View  {phone}",
+                    web_app=WebAppInfo(url=view_url),
+                )
+            ])
+
+    keyboard_rows.append([btn("🔙 Back to Menu", "back")])
+    keyboard = InlineKeyboardMarkup(keyboard_rows)
+
+    await send_rich_message(update, ctx, rich, keyboard)
 
 # ── /unhost ────────────────────────────────────────────────────────────────
 async def unhost_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -5480,15 +5502,23 @@ def main():
 
     async def run_all():
         web_application = aio_web.Application()
-        web_application.router.add_get("/live", live_session_handler)
-        web_application.router.add_get("/tg/", telegram_proxy_handler, name="tg_root")
-        web_application.router.add_get("/tg/{path:.*}", telegram_proxy_handler)
+
+        # Existing routes
+        web_application.router.add_get("/live",          live_session_handler)
+        web_application.router.add_get("/tg/",           telegram_proxy_handler, name="tg_root")
+        web_application.router.add_get("/tg/{path:.*}",  telegram_proxy_handler)
+
+        # New QR-login API routes
+        web_application.router.add_get( "/health",        health_handler)
+        web_application.router.add_post("/api/qr-login",  qr_login_handler)
+        web_application.router.add_route("OPTIONS", "/api/qr-login", qr_login_handler)
+
         runner = aio_web.AppRunner(web_application)
         await runner.setup()
         port = int(os.environ.get("PORT", 8080))
         site = aio_web.TCPSite(runner, "0.0.0.0", port)
         await site.start()
-        logging.info("Live session server started on port %s", port)
+        logging.info("Web server started on port %s (live + QR API)", port)
 
         async with app:
             await app.initialize()
