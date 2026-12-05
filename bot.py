@@ -1104,7 +1104,7 @@ def build_report_summary_blocks(result: dict, target: str, total_ids: int, count
 
     info        = target_info or {}
     entity_name = str(info.get("name") or target)
-    info_cells  = _build_info_cells(info, target, "leave_view:target_info")
+    info_cells  = _build_info_cells(info, target, "report_view:target_info")
 
     blocks = [
         {"type": "heading",  "size": 1, "text": "📊 REPORT COMPLETE"},
