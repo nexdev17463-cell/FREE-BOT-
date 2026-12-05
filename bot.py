@@ -11,7 +11,7 @@ from aiohttp import web as aio_web
 from types import SimpleNamespace
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, BotCommand, WebAppInfo
 from telegram.ext import (
-    ApplicationBuilder, CommandHandler, CallbackQueryHandler,
+    ApplicationBuilder, CommandHandler, CallbackQueryHandler, ChatMemberHandler,
     MessageHandler, ConversationHandler, ContextTypes, filters
 )
 from telegram.constants import ParseMode
@@ -28,6 +28,7 @@ from access_manager import (
     is_owner, is_sudo, is_added_owner, is_any_owner,
     remember_user, add_sudo, remove_sudo, remove_all_sudos, list_access_users,
     add_owner, remove_owner, remove_all_owners, list_owners,
+    remember_broadcast_chat, forget_broadcast_chat, get_broadcast_targets,
 )
 from reporter import mass_report, mass_join, mass_leave
 from proxy_manager import fetch_proxies, rotate_forever
@@ -5269,6 +5270,78 @@ async def telegram_proxy_handler(request):
         return aio_web.Response(text=f"Proxy error: {e}", status=502)
 
 
+async def broadcast_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """Broadcast a text or a replied-to message to opted-in users and registered groups."""
+    if not await is_any_owner(update.effective_user.id):
+        await send_access_denied(update, ctx)
+        return
+
+    source = update.effective_message.reply_to_message
+    targets = await get_broadcast_targets()
+    if not targets:
+        await send_rich_message(
+            update, ctx,
+            "<h2>📣 BROADCAST</h2><p>No broadcast recipients are registered yet.</p>"
+        )
+        return
+
+    text_payload = " ".join(ctx.args).strip()
+    if not source and not text_payload:
+        await send_rich_message(
+            update, ctx,
+            "<h1>📣 BROADCAST CENTER</h1>"
+            "<p>Reply to any message with <code>/broadcast</code> to forward a copy to all recipients, "
+            "or send <code>/broadcast Your update</code> for a text broadcast.</p>"
+            "<footer>Only the primary owner and added owners can use this command.</footer>"
+        )
+        return
+
+    sent = 0
+    failed = 0
+    for chat_id in targets:
+        try:
+            if source:
+                await ctx.bot.copy_message(
+                    chat_id=chat_id,
+                    from_chat_id=source.chat_id,
+                    message_id=source.message_id,
+                )
+            else:
+                await ctx.bot.send_message(chat_id=chat_id, text=text_payload)
+            sent += 1
+        except Exception as exc:
+            failed += 1
+            logging.warning("Broadcast delivery failed for chat %s: %s", chat_id, exc)
+
+    await send_rich_message(
+        update, ctx,
+        "<h1>📣 BROADCAST REPORT</h1>"
+        "<table bordered striped>"
+        f"<tr><td>👥 Total recipients</td><td><b>{len(targets)}</b></td></tr>"
+        f"<tr><td>✅ Delivered</td><td><b>{sent}</b></td></tr>"
+        f"<tr><td>⚠️ Failed</td><td><b>{failed}</b></td></tr>"
+        "</table>"
+        "<footer>Delivery depends on each user's access and the bot's permissions in each group.</footer>"
+    )
+
+
+async def track_bot_group_membership(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """Maintain the broadcast group list as the bot is added or removed."""
+    member_update = update.my_chat_member
+    if not member_update:
+        return
+    chat = member_update.chat
+    if chat.type not in ("group", "supergroup"):
+        return
+    new_status = member_update.new_chat_member.status
+    if new_status in ("member", "administrator"):
+        await remember_broadcast_chat(chat)
+        logging.info("Registered broadcast group %s (%s)", chat.title, chat.id)
+    elif new_status in ("left", "kicked"):
+        await forget_broadcast_chat(chat.id)
+        logging.info("Removed broadcast group %s (%s)", chat.title, chat.id)
+
+
 def main():
     app = ApplicationBuilder().token(BOT_TOKEN).build()
 
@@ -5323,7 +5396,9 @@ def main():
     app.add_handler(CommandHandler("removesudoall",  removesudoall_cmd))
     app.add_handler(CommandHandler("addsession",     addsession_cmd))
     app.add_handler(CommandHandler("stop",           stop_cmd))
+    app.add_handler(CommandHandler("broadcast",      broadcast_cmd))
     app.add_handler(conv)
+    app.add_handler(ChatMemberHandler(track_bot_group_membership, ChatMemberHandler.MY_CHAT_MEMBER), group=1)
     app.add_handler(CommandHandler("cancel",         cancel_flow))
     app.add_handler(CallbackQueryHandler(button_handler))
 
@@ -5336,6 +5411,7 @@ def main():
 
         await app.bot.set_my_commands([
             BotCommand("start",           "Main menu"),
+            BotCommand("broadcast",       "Send an update to all bot users and groups"),
             BotCommand("host",            "Add a Telegram account"),
             BotCommand("addsession",      "Add account via string session"),
             BotCommand("status",          "Session statistics"),
@@ -5376,7 +5452,7 @@ def main():
         async with app:
             await app.initialize()
             await app.start()
-            await app.updater.start_polling()
+            await app.updater.start_polling(allowed_updates=Update.ALL_TYPES)
             await asyncio.Event().wait()
 
     asyncio.run(run_all())
