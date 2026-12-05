@@ -2683,13 +2683,20 @@ async def recv_report_cmd_link(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     # For user accounts, we can report directly — show category selector
     kb = [[btn(v[0], f"cat_{k}")] for k, v in REASONS.items()]
     kb.append([btn("❌ Cancel", "cancel_flow")])
-    await send_rich_message(
-        update, ctx,
-        "<h1>🚨 TARGET CONFIRMED</h1><hr/>"
-        + _target_info_table(info, target, total_active, None, info.get("entity_kind") in ("group", "channel")) +
-        "<h2>📂 SELECT REPORT CATEGORY</h2>"
-        "<p>Select the category that best describes the content to report:</p>",
-        InlineKeyboardMarkup(kb)
+    target_blocks = [
+        {"type": "heading", "size": 1, "text": "🚨 TARGET CONFIRMED"},
+        {"type": "divider"},
+        {"type": "heading", "size": 2, "text": "🎯 Target Info"},
+        {"type": "table", "cells": _build_info_cells(info, target, "report_preview:target_info"), "is_bordered": True, "is_striped": True},
+        {"type": "heading", "size": 2, "text": "📂 SELECT REPORT CATEGORY"},
+        {"type": "paragraph", "text": "Select the category that best describes the content to report:"},
+    ]
+    await _rich_send_blocks_new(
+        ctx, update.effective_chat.id, target_blocks,
+        "<h1>🚨 TARGET CONFIRMED</h1><hr/>" + _target_info_table(info, target, total_active, None, info.get("entity_kind") in ("group", "channel")),
+        reply_markup=InlineKeyboardMarkup(kb),
+        fallback_text="<h1>🚨 TARGET CONFIRMED</h1><hr/>" + _target_info_table(info, target, total_active, None, info.get("entity_kind") in ("group", "channel")) + "<h2>📂 SELECT REPORT CATEGORY</h2><p>Select the category that best describes the content to report:</p>",
+        fallback_markup=InlineKeyboardMarkup(kb),
     )
     return REPORT_REASON_CAT
 
@@ -4062,6 +4069,69 @@ async def button_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         )
         return REPORT_TARGET
 
+    if data.startswith("report_preview:"):
+        t = tmp.get(uid, {})
+        info = t.get("_info") or {}
+        target = t.get("target", "Unknown")
+        view_kind = data.split(":", 1)[1]
+        if view_kind == "target_info":
+            detail_html = "<h1>🎯 TARGET INFO</h1><hr/>" + _target_info_table(info, target)
+        elif view_kind == "report_details":
+            detail_html = (
+                "<h1>📋 REPORT DETAILS</h1><hr/>"
+                f"<p><b>Target:</b> <code>{html.escape(str(target))}</code></p>"
+                f"<p><b>Reason:</b> <code>{html.escape(str(t.get('reason', 'Unknown')))}</code></p>"
+                f"<p><b>Message:</b> <code>{html.escape(str(t.get('report_message', '')))}</code></p>"
+                f"<p><b>Per ID:</b> <b>{int(t.get('count', 1) or 1)}</b></p>"
+            )
+        else:
+            await q.answer("Unknown report detail.", show_alert=True)
+            return
+        back_state = "report_preview:back_confirm" if t.get("count") else "report_preview:back_target"
+        await send_rich_message(
+            update, ctx, detail_html,
+            InlineKeyboardMarkup([[btn("🔙 Back", back_state)]]), edit=True
+        )
+        return
+
+    if data in ("report_preview:back_target", "report_preview:back_confirm"):
+        t = tmp.get(uid, {})
+        info = t.get("_info") or {}
+        target = t.get("target", "Unknown")
+        sessions = await get_all_sessions()
+        if data.endswith("back_target"):
+            blocks = [
+                {"type": "heading", "size": 1, "text": "🚨 TARGET CONFIRMED"},
+                {"type": "divider"},
+                {"type": "heading", "size": 2, "text": "🎯 Target Info"},
+                {"type": "table", "cells": _build_info_cells(info, target, "report_preview:target_info"), "is_bordered": True, "is_striped": True},
+                {"type": "heading", "size": 2, "text": "📂 SELECT REPORT CATEGORY"},
+                {"type": "paragraph", "text": "Select the category that best describes the content to report:"},
+            ]
+            kb = [[btn(v[0], f"cat_{k}")] for k, v in REASONS.items()] + [[btn("❌ Cancel", "cancel_flow")]]
+            await _rich_send_blocks_new(ctx, update.effective_chat.id, blocks, "<h1>🚨 TARGET CONFIRMED</h1><hr/>" + _target_info_table(info, target), reply_markup=InlineKeyboardMarkup(kb))
+        else:
+            total_ids = len(sessions)
+            count = int(t.get("count", 1) or 1)
+            is_grp_chan = info.get("entity_kind") in ("group", "channel")
+            rows = [("🎯 Target", target), ("📋 Reason", t.get("reason", "Unknown")), ("✍️ Message", t.get("report_message", "")), ("🔢 Per ID", str(count)), ("👥 Active IDs", str(total_ids)), ("📊 Total Reports", str(total_ids * count))]
+            cells = [[{"text":"FIELD","is_header":True},{"text":"VALUE","is_header":True},{"text":"DETAILS","is_header":True,"align":"center"}]]
+            for field, value in rows:
+                cells.append([{"text":field},{"text":str(value)[:160]},{"text":[{"type":"button","button":{"text":"ᴠɪᴇᴡ","style":"primary","callback_data":"report_preview:report_details"}}],"align":"center"}])
+            blocks = [
+                {"type":"heading","size":1,"text":"⚠️ CONFIRM REPORT"},
+                {"type":"paragraph","text":"Review the details before proceeding"},
+                {"type":"divider"},
+                {"type":"heading","size":2,"text":"🎯 Target Info"},
+                {"type":"table","cells":_build_info_cells(info,target,"report_preview:target_info"),"is_bordered":True,"is_striped":True},
+                {"type":"heading","size":2,"text":"📋 Report Details"},
+                {"type":"table","cells":cells,"is_bordered":True,"is_striped":True},
+                {"type":"footer","text":"⚠️ This action cannot be undone once started."},
+            ]
+            kb = InlineKeyboardMarkup([[btn("✅ Start Reporting","confirm_report"),btn("❌ Cancel","back")]])
+            await _rich_send_blocks_new(ctx, update.effective_chat.id, blocks, "<h1>⚠️ CONFIRM REPORT</h1><hr/>" + _target_info_table(info,target), reply_markup=kb)
+        return
+
     if data.startswith("cat_"):
         cat = data[4:]
         if uid not in tmp:
@@ -4698,27 +4768,52 @@ async def recv_count(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     entity_kind = info.get("entity_kind", "unknown")
     is_grp_chan = entity_kind in ("group", "channel")
 
-    await send_rich_message(
-        update, ctx,
-        "<h1>⚠️ CONFIRM REPORT</h1>"
-        "<p><i>Review the details before proceeding</i></p><hr/>"
-        "<h2>🎯 Target Info</h2>"
-        + _target_info_table(info, target_raw, total_ids, total_ids, is_grp_chan)
-        + "<h2>📋 Report Details</h2>"
-        "<table bordered striped>"
-        "<tr><th>FIELD</th><th>VALUE</th></tr>"
-        f"<tr><td>🎯 <b>Target</b></td><td><code>{html.escape(target_raw)}</code></td></tr>"
-        f"<tr><td>📋 <b>Reason</b></td><td><code>{t['reason']}</code></td></tr>"
-        f"<tr><td>✍️ <b>Message</b></td><td><code>{html.escape(t['report_message'][:60])}{'...' if len(t['report_message']) > 60 else ''}</code></td></tr>"
-        f"<tr><td>🔢 <b>Per ID</b></td><td><b>{count}</b></td></tr>"
-        f"<tr><td>👥 <b>Active IDs</b></td><td><b>{total_ids}</b></td></tr>"
-        f"<tr><td>📊 <b>Total Reports</b></td><td><b>{total_ids * count}</b></td></tr>"
-        "</table>"
-        "<footer>⚠️ This action cannot be undone once started.</footer>",
-        InlineKeyboardMarkup([
-            [btn("✅ Start Reporting", "confirm_report"),
-             btn("❌ Cancel", "back")]
+    report_detail_rows = [
+        ("🎯 Target", target_raw),
+        ("📋 Reason", t["reason"]),
+        ("✍️ Message", t["report_message"]),
+        ("🔢 Per ID", str(count)),
+        ("👥 Active IDs", str(total_ids)),
+        ("📊 Total Reports", str(total_ids * count)),
+    ]
+    report_detail_cells = [[
+        {"text": "FIELD", "is_header": True},
+        {"text": "VALUE", "is_header": True},
+        {"text": "DETAILS", "is_header": True, "align": "center"},
+    ]]
+    for field, value in report_detail_rows:
+        report_detail_cells.append([
+            {"text": field},
+            {"text": [{"type": "text", "text": str(value)[:160]}]},
+            {"text": [{"type": "button", "button": {
+                "text": "ᴠɪᴇᴡ", "style": "primary",
+                "callback_data": "report_preview:report_details",
+            }}], "align": "center"},
         ])
+    confirm_blocks = [
+        {"type": "heading", "size": 1, "text": "⚠️ CONFIRM REPORT"},
+        {"type": "paragraph", "text": "Review the details before proceeding"},
+        {"type": "divider"},
+        {"type": "heading", "size": 2, "text": "🎯 Target Info"},
+        {"type": "table", "cells": _build_info_cells(info, target_raw, "report_preview:target_info"), "is_bordered": True, "is_striped": True},
+        {"type": "heading", "size": 2, "text": "📋 Report Details"},
+        {"type": "table", "cells": report_detail_cells, "is_bordered": True, "is_striped": True},
+        {"type": "footer", "text": "⚠️ This action cannot be undone once started."},
+    ]
+    confirm_kb = InlineKeyboardMarkup([
+        [btn("✅ Start Reporting", "confirm_report"), btn("❌ Cancel", "back")]
+    ])
+    confirm_fallback = (
+        "<h1>⚠️ CONFIRM REPORT</h1><p><i>Review the details before proceeding</i></p><hr/>"
+        "<h2>🎯 Target Info</h2>" + _target_info_table(info, target_raw, total_ids, total_ids, is_grp_chan) +
+        "<h2>📋 Report Details</h2><table bordered striped><tr><th>FIELD</th><th>VALUE</th><th>DETAILS</th></tr>" +
+        "".join(f"<tr><td>{html.escape(str(k))}</td><td>{html.escape(str(v)[:160])}</td><td>VIEW</td></tr>" for k, v in report_detail_rows) +
+        "</table><footer>⚠️ This action cannot be undone once started.</footer>"
+    )
+    await _rich_send_blocks_new(
+        ctx, update.effective_chat.id, confirm_blocks, confirm_fallback,
+        reply_markup=confirm_kb, fallback_text=confirm_fallback,
+        fallback_markup=confirm_kb,
     )
     return CONFIRM_REPORT
 
@@ -5184,11 +5279,11 @@ def main():
             ADD_2FA:           [MessageHandler(filters.TEXT & ~filters.COMMAND, recv_2fa)],
             CMD_REPORT_LINK:   [MessageHandler(filters.TEXT & ~filters.COMMAND, recv_report_cmd_link)],
             REPORT_TARGET:     [MessageHandler(filters.TEXT & ~filters.COMMAND, recv_target)],
-            REPORT_REASON_CAT: [CallbackQueryHandler(button_handler, pattern="^cat_")],
+            REPORT_REASON_CAT: [CallbackQueryHandler(button_handler, pattern="^(cat_|report_preview:)")],
             REPORT_REASON_SUB: [CallbackQueryHandler(button_handler, pattern="^sub_")],
             REPORT_MESSAGE:    [MessageHandler(filters.TEXT & ~filters.COMMAND, recv_report_message)],
             REPORT_COUNT:      [MessageHandler(filters.TEXT & ~filters.COMMAND, recv_count)],
-            CONFIRM_REPORT:    [CallbackQueryHandler(button_handler, pattern="^confirm_report$")],
+            CONFIRM_REPORT:    [CallbackQueryHandler(button_handler, pattern="^(confirm_report|report_preview:)")],
         },
         fallbacks=[
             CommandHandler("cancel", cancel_flow),
