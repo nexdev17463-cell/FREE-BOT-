@@ -72,8 +72,6 @@ def _classify_exc(exc: Exception) -> str:
     combined = klass + " " + msg
     if any(tok in combined for tok in _AUTH_ERROR_TOKENS):
         return "expired"
-    if any(tok in combined for tok in _FROZEN_MSG_TOKENS):
-        return "frozen"
     if any(tok in combined for tok in _TRANSIENT_ERROR_TOKENS):
         return "transient"
     return "transient"   # unknown → don't change status
@@ -279,7 +277,7 @@ async def build_client(sdata: dict):
 async def _read_spambot_status(client, client_type: str) -> str:
     """
     Ask Telegram's official @SpamBot about this account.
-    No Saved Messages test message is sent.
+    The account is checked through the official @SpamBot response.
 
     Returns 'active' | 'frozen' | 'unknown'. Unknown is deliberately non-destructive.
     """
@@ -342,7 +340,7 @@ async def check_session_status(sdata: dict) -> str:
     """
     Check authorization, then ask @SpamBot for account-level restrictions.
     Returns 'active' | 'frozen' | 'expired' | 'error'.
-    No Saved Messages send/delete probe is used.
+    No Saved Messages probe is used.
     """
     client_type = sdata.get("client_type", "telethon")
     client = None
