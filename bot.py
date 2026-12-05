@@ -1508,8 +1508,8 @@ async def checkfreezid_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         except Exception as exc:
             logging.warning("checkfreezid progress update failed: %s", exc)
 
-    # Run check only on frozen records
-    from session_manager import build_client, is_frozen_error, is_authentication_error, mark_active, mark_expired, mark_frozen as _mark_frozen
+    # Use the shared SpamBot-based checker so manual and hourly refresh agree.
+    from session_manager import check_session_status, mark_active, mark_expired
     unfrozen_count = 0
     still_frozen = 0
     expired_count = 0
@@ -1520,53 +1520,29 @@ async def checkfreezid_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
     for index, item in enumerate(frozen_records, 1):
         phone = item.get("phone", "Unknown")
-        client_type = item.get("client_type", "telethon")
-        status = "error"
-        client = None
         try:
-            client = await build_client(item)
-            if client_type == "pyrogram":
-                await client.start()
-                me = await client.get_me()
-                authorized = me is not None
-                await client.stop()
-                client = None
-            else:
-                await client.connect()
-                authorized = await client.is_user_authorized()
-                await client.disconnect()
-                client = None
+            status = await asyncio.wait_for(check_session_status(item), timeout=45)
+        except asyncio.TimeoutError:
+            status = "error"
+            logging.warning("SpamBot frozen check timed out for %s", phone)
+        except Exception:
+            status = "error"
+            logging.exception("SpamBot frozen check failed for %s", phone)
 
-            if authorized:
-                await mark_active(phone)
-                unfrozen_count += 1
-                unfrozen_ids.append(phone)
-                status = "active"
-            else:
-                await mark_expired(phone)
-                expired_count += 1
-                status = "expired"
-        except Exception as exc:
-            if is_frozen_error(exc):
-                # Still frozen
-                still_frozen += 1
-                still_frozen_ids.append(phone)
-                status = "frozen"
-            elif is_authentication_error(exc):
-                await mark_expired(phone)
-                expired_count += 1
-                status = "expired"
-            else:
-                error_count += 1
-                status = "error"
-            if client:
-                try:
-                    if client_type == "pyrogram":
-                        await client.stop()
-                    else:
-                        await client.disconnect()
-                except Exception:
-                    pass
+        if status == "active":
+            await mark_active(phone)
+            unfrozen_count += 1
+            unfrozen_ids.append(phone)
+        elif status == "frozen":
+            await mark_frozen(phone)
+            still_frozen += 1
+            still_frozen_ids.append(phone)
+        elif status == "expired":
+            await mark_expired(phone)
+            expired_count += 1
+        else:
+            error_count += 1
+
         await on_progress(index, total, phone, status)
 
     # Final summary
