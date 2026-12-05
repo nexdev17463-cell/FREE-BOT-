@@ -50,13 +50,14 @@ async def list_owners() -> list[dict]:
     return await _collection().find({"role": "owner"}).sort("user_id", 1).to_list(length=None)
 
 # ── Sudo helpers ─────────────────────────────────────────────────────────────
-async def remember_user(user) -> None:
-    if not user:
+async def remember_user(user, private_chat: bool = True) -> None:
+    if not user or not private_chat:
         return
     await _collection().update_one(
         {"user_id": int(user.id)},
         {"$set": {"user_id": int(user.id), "first_name": user.first_name or "",
-                  "last_name": user.last_name or "", "username": user.username or ""},
+                  "last_name": user.last_name or "", "username": user.username or "",
+                  "started_private": True},
          "$setOnInsert": {"role": "user"}},
         upsert=True,
     )
@@ -108,7 +109,7 @@ async def forget_broadcast_chat(chat_id: int) -> None:
 async def get_broadcast_targets() -> list[int]:
     """Return users who started the bot and groups where it is currently present."""
     user_docs = await _collection().find(
-        {"user_id": {"$exists": True}}, {"user_id": 1, "_id": 0}
+        {"user_id": {"$exists": True}, "started_private": True}, {"user_id": 1, "_id": 0}
     ).to_list(length=None)
     chat_docs = await _collection().find(
         {"chat_id": {"$exists": True}, "broadcast_target": True},
