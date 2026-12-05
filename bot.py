@@ -1011,12 +1011,12 @@ def _build_info_cells(info: dict, target: str, callback: str) -> list:
         [{"text": "🆔 ID"},       {"text": [{"type": "code",   "text": eid}]}, view_cell()],
         [{"text": "🏷️ Type"},    {"text": typ}, view_cell()],
         [{"text": "👤 Username"}, {"text": [{"type": "code",   "text": uname}] if uname != _U else [{"type": "italic", "text": _U}]}, view_cell()],
-        [{"text": "🔗 Link"},     {"text": [{"type": "text_url", "url": link, "text": link}] if link != _U else [{"type": "italic", "text": _U}]}, view_cell()],
+        [{"text": "🔗 Link"},     {"text": [{"type": "url", "url": link, "text": link}] if link != _U else [{"type": "italic", "text": _U}]}, view_cell()],
     ])
     if ekind in ("user", "bot"):
         cells.append([
             {"text": "📲 ID Link"},
-            {"text": [{"type": "text_url", "url": id_link, "text": id_link}] if id_link != _U else [{"type": "italic", "text": _U}]},
+            {"text": [{"type": "url", "url": id_link, "text": id_link}] if id_link != _U else [{"type": "italic", "text": _U}]},
             view_cell(),
         ])
     return cells
