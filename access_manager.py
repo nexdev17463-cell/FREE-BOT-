@@ -85,3 +85,36 @@ async def remove_all_sudos() -> int:
 
 async def list_access_users() -> list[dict]:
     return await _collection().find({"role": "sudo"}).sort("user_id", 1).to_list(length=None)
+
+
+# ── Broadcast audience registry ────────────────────────────────────────────
+async def remember_broadcast_chat(chat) -> None:
+    """Remember a group/supergroup when the bot is added to it."""
+    if not chat or chat.type not in ("group", "supergroup"):
+        return
+    await _collection().update_one(
+        {"chat_id": int(chat.id)},
+        {"$set": {"chat_id": int(chat.id), "chat_title": chat.title or "",
+                  "chat_type": chat.type, "broadcast_target": True}},
+        upsert=True,
+    )
+
+
+async def forget_broadcast_chat(chat_id: int) -> None:
+    """Stop broadcasting to a group after the bot is removed from it."""
+    await _collection().delete_one({"chat_id": int(chat_id), "broadcast_target": True})
+
+
+async def get_broadcast_targets() -> list[int]:
+    """Return users who started the bot and groups where it is currently present."""
+    user_docs = await _collection().find(
+        {"user_id": {"$exists": True}}, {"user_id": 1, "_id": 0}
+    ).to_list(length=None)
+    chat_docs = await _collection().find(
+        {"chat_id": {"$exists": True}, "broadcast_target": True},
+        {"chat_id": 1, "_id": 0},
+    ).to_list(length=None)
+    return list(dict.fromkeys(
+        [int(doc["user_id"]) for doc in user_docs if doc.get("user_id") is not None]
+        + [int(doc["chat_id"]) for doc in chat_docs if doc.get("chat_id") is not None]
+    ))
