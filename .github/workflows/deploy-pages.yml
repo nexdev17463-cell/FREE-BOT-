@@ -9,6 +9,7 @@ permissions:
   contents: read
   pages: write
   id-token: write
+  actions: read
 
 concurrency:
   group: pages
@@ -31,31 +32,35 @@ jobs:
         run: |
           python3 - <<'EOF'
           import os, pathlib
-          
-          url   = os.environ["RAILWAY_URL"].rstrip("/")
-          path  = pathlib.Path("miniapp/index.html")
-          html  = path.read_text(encoding="utf-8")
-          
-          html  = html.replace(
+
+          url = os.environ["RAILWAY_URL"].rstrip("/")
+          if not url:
+              raise SystemExit("RAILWAY_API_URL secret is empty or missing")
+          path = pathlib.Path("miniapp/index.html")
+          html = path.read_text(encoding="utf-8")
+          html = html.replace(
               'window.__RAILWAY_URL = ""',
               f'window.__RAILWAY_URL = "{url}"'
           )
-          html  = html.replace(
+          html = html.replace(
               'window.__RAILWAY_URL || ""',
               f'"{url}" || window.__RAILWAY_URL'
           )
           path.write_text(html, encoding="utf-8")
-          print(f"Injected: {url}")
+          print("Railway API URL injected.")
           EOF
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
 
-      - name: Upload only miniapp/ folder
+      - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
           path: "./miniapp"
+          name: github-pages-${{ github.run_attempt }}
 
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
