@@ -22,7 +22,7 @@ from session_manager import (
     get_frozen_count, get_expired_sessions, get_frozen_sessions,
     get_all_status_sessions, refresh_all_sessions,
     delete_expired_session, delete_all_expired_sessions,
-    save_session_2fa, mark_frozen,
+    delete_active_session_by_phone, save_session_2fa, mark_frozen,
 )
 from access_manager import (
     is_owner, is_sudo, is_added_owner, is_any_owner,
@@ -2727,13 +2727,15 @@ async def session_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
 # ── /unhost ────────────────────────────────────────────────────────────────
 async def unhost_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    if not await require_access(update, ctx):
+    uid = update.effective_user.id
+    owner_access = await is_any_owner(uid)
+    if not owner_access and not await require_access(update, ctx):
         return
     if not ctx.args:
         await send_rich_message(
             update, ctx,
             "<h1>🗑 REMOVE HOSTED ACCOUNT</h1>"
-            "<p><i>Permanently remove one saved Telegram session from the bot.</i></p><hr/>"
+            "<p><i>Remove a saved Telegram session from the bot.</i></p><hr/>"
             "<h2>📌 REQUIRED DETAILS</h2>"
             "<table bordered striped>"
             "<tr><th>FIELD</th><th>FORMAT</th></tr>"
@@ -2741,11 +2743,15 @@ async def unhost_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             "</table>"
             "<h3>⌨️ COMMAND</h3>"
             "<p><code>/unhost +919876543210</code></p>"
-            "<footer>⚠️ This removes the saved session. Make sure the number is correct before proceeding.</footer>"
+            "<footer>👑 Main Owner and Added Owners can remove any active hosted ID. Sudo users can remove only sessions they added.</footer>"
         )
         return
-    phone   = ctx.args[0].strip()
-    removed = await delete_session(phone, update.effective_user.id)
+    phone = ctx.args[0].strip()
+    if owner_access:
+        removed = await delete_active_session_by_phone(phone)
+    else:
+        # Preserve the existing Sudo restriction: only remove the caller's own session.
+        removed = await delete_session(phone, uid)
     if removed:
         await send_rich_message(
             update, ctx,
@@ -2756,7 +2762,7 @@ async def unhost_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     else:
         await send_rich_message(
             update, ctx,
-            f"<h2>ⓘ SESSION NOT FOUND</h2><p>No saved session matches <code>{html.escape(phone)}</code>.</p>",
+            f"<h2>ⓘ SESSION NOT FOUND</h2><p>No eligible active session matches <code>{html.escape(phone)}</code>.</p>",
             main_menu_kb()
         )
 
