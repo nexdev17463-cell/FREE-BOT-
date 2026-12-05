@@ -17,23 +17,34 @@ _AUTH_ERROR_TOKENS = frozenset({
     "userdeactivated",
 })
 
-# ── Frozen: account restricted but session key is VALID ─────────────────────
-# Telegram frozen accounts can still authorize but CANNOT perform actions.
-# Detection: try to send a message to Saved Messages ("me") — if that fails
-# with a ban/restriction error while is_user_authorized() = True → frozen.
-_FROZEN_MSG_TOKENS = frozenset({
-    "account_frozen", "accountfrozen",
-    "user_banned_in_channel", "banned_rights",
-    "chat_write_forbidden",
-    "user_restricted",
-    "restricted",
-    "privacy_key_invalid",
-    "account has been",
-    "account_limited",
-    "this account is currently limited",
-    "peer_flood",           # mass actions blocked; treat as frozen not error
-    "you_blocked_user",
-})
+# Frozen status is determined from the official @SpamBot response.
+_SPAMBOT_FROZEN_PATTERNS = (
+    "your account was blocked",
+    "your account is blocked",
+    "your account has been blocked",
+    "your account was banned",
+    "your account is banned",
+    "your account has been banned",
+    "your account was suspended",
+    "your account is suspended",
+    "your account has been suspended",
+    "your account is frozen",
+    "your account has been frozen",
+    "your account is limited",
+    "your account has been limited",
+    "some actions are restricted",
+    "your messaging ability is limited",
+    "you are limited",
+    "account limitations",
+    "account is restricted",
+)
+_SPAMBOT_ACTIVE_PATTERNS = (
+    "no limits are currently applied",
+    "no limitations are currently applied",
+    "your account is free from limits",
+    "your account has no limits",
+    "there are no limits on your account",
+)
 
 # Network/API errors that should NOT change the stored session status
 _TRANSIENT_ERROR_TOKENS = frozenset({
@@ -41,36 +52,6 @@ _TRANSIENT_ERROR_TOKENS = frozenset({
     "floodwait", "servererror", "internal", "timedout",
     "cannot connect", "connectionerror", "oserror",
 })
-
-
-def _classify_send_error(exc: Exception) -> str:
-    """
-    Classify an exception from send_message("me") or similar action.
-    Returns 'frozen' | 'expired' | 'error'.
-    'error' means transient / network — stored status should not change.
-    """
-    cls = _classify_exc(exc)
-    if cls in ("frozen", "expired"):
-        return cls
-    # Extra string checks for account-restriction errors Telegram may return
-    err = str(exc).lower()
-    frozen_tokens_ext = (
-        "peer_flood", "restricted", "banned", "frozen",
-        "account has been", "limited", "chat_write_forbidden",
-        "user_banned_in_channel", "privacy_key_invalid",
-        "this account is currently limited",
-        "access_to_account_limited",
-    )
-    expired_tokens_ext = (
-        "auth_key_unregistered", "auth_key_invalid",
-        "session_revoked", "session_expired",
-        "user_deactivated", "unauthorized",
-    )
-    if any(t in err for t in expired_tokens_ext):
-        return "expired"
-    if any(t in err for t in frozen_tokens_ext):
-        return "frozen"
-    return "error"
 
 
 def _classify_exc(exc: Exception) -> str:
@@ -103,7 +84,9 @@ def is_authentication_error(exc: Exception) -> bool:
 
 
 def is_frozen_error(exc: Exception) -> bool:
-    return _classify_exc(exc) == "frozen"
+    """Compatibility helper: classify explicit account restriction wording."""
+    message = str(exc).lower()
+    return any(token in message for token in _SPAMBOT_FROZEN_PATTERNS)
 
 
 def get_db():
@@ -292,86 +275,111 @@ async def build_client(sdata: dict):
     return build_telethon_client(sdata["session"])
 
 
-# ── Core: check one session status via SAVED MESSAGES ACTION ─────────────────
+# ── Core: check one session status via official @SpamBot ────────────────────
+async def _read_spambot_status(client, client_type: str) -> str:
+    """
+    Ask Telegram's official @SpamBot about this account.
+    No Saved Messages test message is sent.
+
+    Returns 'active' | 'frozen' | 'unknown'. Unknown is deliberately non-destructive.
+    """
+    sent = await client.send_message("@SpamBot", "/start")
+    sent_id = getattr(sent, "id", None)
+    if sent_id is None:
+        return "unknown"
+
+    # @SpamBot may answer asynchronously. Poll briefly, without reusing stale history.
+    for _ in range(8):
+        await asyncio.sleep(1)
+        messages = []
+        if client_type == "pyrogram":
+            async for message in client.get_chat_history("@SpamBot", limit=10):
+                messages.append(message)
+        else:
+            async for message in client.iter_messages("@SpamBot", limit=10):
+                messages.append(message)
+
+        for message in messages:
+            message_id = getattr(message, "id", 0) or 0
+            is_outgoing = bool(
+                getattr(message, "outgoing", getattr(message, "out", False))
+            )
+            if is_outgoing or message_id <= sent_id:
+                continue
+
+            text = (getattr(message, "text", None)
+                    or getattr(message, "message", None)
+                    or getattr(message, "caption", None)
+                    or "")
+            normalized = " ".join(str(text).lower().split())
+            if not normalized:
+                continue
+
+            # Avoid classifying a generic response as a restriction.
+            if any(pattern in normalized for pattern in _SPAMBOT_FROZEN_PATTERNS):
+                return "frozen"
+            if any(pattern in normalized for pattern in _SPAMBOT_ACTIVE_PATTERNS):
+                return "active"
+
+            # SpamBot's standard limited-account explanation uses these phrases.
+            limited_markers = (
+                "unfortunately, some users found your messages",
+                "you are limited",
+                "limited in your ability",
+                "can't send messages to",
+                "cannot send messages to",
+                "temporarily limited",
+                "your account is limited",
+                "restriction will be lifted",
+            )
+            if any(marker in normalized for marker in limited_markers):
+                return "frozen"
+
+    return "unknown"
+
+
 async def check_session_status(sdata: dict) -> str:
     """
-    Reliable frozen detection via Saved Messages action.
-
-    Strategy:
-      1. Connect the client.
-      2. Confirm the session key is valid (is_user_authorized / get_me).
-         → If this fails with an auth error → 'expired'
-      3. Try to send a message to 'me' (Saved Messages) and immediately delete it.
-         → If that succeeds  → 'active'
-         → If it fails with a ban/restriction/frozen error → 'frozen'
-         → If it fails with an auth error → 'expired'
-         → Anything else (network, flood, timeout) → 'error' (status unchanged)
-
-    Returns one of: 'active' | 'frozen' | 'expired' | 'error'
+    Check authorization, then ask @SpamBot for account-level restrictions.
+    Returns 'active' | 'frozen' | 'expired' | 'error'.
+    No Saved Messages send/delete probe is used.
     """
     client_type = sdata.get("client_type", "telethon")
     client = None
+    started = False
     try:
         client = await build_client(sdata)
 
         if client_type == "pyrogram":
-            # ── Pyrogram path ─────────────────────────────────
             await client.start()
-            # Step 1: confirm auth
-            try:
-                me = await client.get_me()
-                if me is None:
-                    await client.stop()
-                    return "expired"
-            except Exception as auth_exc:
-                await client.stop()
-                cls = _classify_exc(auth_exc)
-                return "expired" if cls == "expired" else "error"
-
-            # Step 2: send to Saved Messages and delete immediately
-            try:
-                msg = await client.send_message("me", ".")
-                try:
-                    await client.delete_messages("me", msg.id)
-                except Exception:
-                    pass
-                await client.stop()
-                return "active"
-            except Exception as send_exc:
-                await client.stop()
-                return _classify_send_error(send_exc)
-
+            started = True
+            me = await client.get_me()
+            if me is None:
+                return "expired"
         else:
-            # ── Telethon path ─────────────────────────────────
             await client.connect()
+            started = True
+            me = await client.get_me()
+            if me is None:
+                return "expired"
 
-            # Step 1: confirm auth — Telethon get_me() makes a real network call
-            try:
-                me = await client.get_me()
-                if me is None:
-                    await client.disconnect()
-                    return "expired"
-            except Exception as auth_exc:
-                await client.disconnect()
-                cls = _classify_exc(auth_exc)
-                return "expired" if cls in ("expired", "frozen") else "error"
+        spam_status = await _read_spambot_status(client, client_type)
+        if spam_status == "frozen":
+            return "frozen"
+        if spam_status == "active":
+            return "active"
+        # No fresh, unambiguous SpamBot response: preserve the previous DB status.
+        return "error"
 
-            # Step 2: send to Saved Messages and delete immediately
-            try:
-                msg = await client.send_message("me", ".")
-                try:
-                    await client.delete_messages("me", [msg.id])
-                except Exception:
-                    pass
-                await client.disconnect()
-                return "active"
-            except Exception as send_exc:
-                await client.disconnect()
-                return _classify_send_error(send_exc)
-
-    except Exception as outer_exc:
-        # Connection-level or unexpected failure
-        if client is not None:
+    except Exception as exc:
+        cls = _classify_exc(exc)
+        if cls == "expired":
+            return "expired"
+        logging.warning("SpamBot status check failed for %s: %s",
+                        sdata.get("phone", "Unknown"), exc)
+        return "error"
+    finally:
+        if client is not None and started:
             try:
                 if client_type == "pyrogram":
                     await client.stop()
@@ -379,22 +387,13 @@ async def check_session_status(sdata: dict) -> str:
                     await client.disconnect()
             except Exception:
                 pass
-        cls = _classify_exc(outer_exc)
-        if cls == "expired":
-            return "expired"
-        if cls == "frozen":
-            return "frozen"
-        # For connection failures (OSError, asyncio timeouts, etc.) → error
-        # so the stored DB status is not changed
-        return "error"
 
 
 # ── Batch refresh ────────────────────────────────────────────────────────────
 async def refresh_all_sessions(on_progress=None) -> dict:
     """
     Check active sessions + frozen sessions (to detect recovery).
-    Uses check_session_status() for every account — the ONLY reliable method
-    to detect frozen accounts (tries to send to Saved Messages).
+    Uses the official @SpamBot reply for account restriction status. No Saved Messages probe is used.
     Already-expired sessions are skipped (they're already marked).
     """
     active_records = await get_db().sessions.find(
