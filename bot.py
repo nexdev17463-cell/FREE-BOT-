@@ -175,6 +175,7 @@ def main_menu_kb() -> InlineKeyboardMarkup:
         [btn("➕ Add Account", "add_account"), btn("📊 Status", "status")],
         [btn("🚨 Mass Report", "start_report"), btn("📋 Sessions", "sessions")],
         [btn("🔄 Refresh Sessions", "refresh_status"), btn("❔ Help", "help")],
+        [btn("📣 Broadcast", "broadcast_info")],
         [developer_button],
     ])
 
@@ -482,7 +483,7 @@ async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 async def help_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     priv = await has_access(uid)
-    owner = is_owner(uid)
+    owner = await is_any_owner(uid)
 
     rows_account = (
         "<table bordered striped>"
@@ -532,6 +533,7 @@ async def help_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             "<tr><td><mark><b>/addowner USER_ID</b></mark></td><td>Grant full owner-level access.</td></tr>"
             "<tr><td><mark><b>/removeowner USER_ID</b></mark></td><td>Revoke owner access.</td></tr>"
             "<tr><td><mark><b>/removeownerall</b></mark></td><td>Remove all added owners (main owner only, requires confirm).</td></tr>"
+            "<tr><td><mark><b>/broadcast</b></mark></td><td>Send an update to all users who started the bot and groups where the bot is present.</td></tr>"
             "</table>"
         )
 
@@ -3660,6 +3662,23 @@ async def button_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         )
         return
 
+    if data == "broadcast_info":
+        if not await is_any_owner(uid):
+            await q.answer("Only the primary owner and added owners can use Broadcast.", show_alert=True)
+            return
+        await send_rich_message(
+            update, ctx,
+            "<h1>📣 BROADCAST CENTER</h1>"
+            "<p><b>📨 Message Delivery</b></p>"
+            "<p>Reply to any message with <code>/broadcast</code> to send a copy to all recipients.</p>"
+            "<p>Or send <code>/broadcast Your update</code> to broadcast a text update.</p>"
+            "<hr/>"
+            "<p>🔐 <b>Access:</b> Only the primary owner and added owners can use this command.</p>"
+            "<footer>🌟 Keep your users informed with important bot updates.</footer>",
+            InlineKeyboardMarkup([[btn("🔙 Back to Menu", "back")]]), edit=True
+        )
+        return
+
     public = {"back", "help", "add_account", "cancel_flow", "developer"}
     if data not in public and not await has_access(uid):
         await q.answer()
@@ -5292,10 +5311,17 @@ async def broadcast_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if not source and not text_payload:
         await send_rich_message(
             update, ctx,
-            "<h1>📣 BROADCAST CENTER</h1>"
-            "<p>Reply to any message with <code>/broadcast</code> to forward a copy to all recipients, "
-            "or send <code>/broadcast Your update</code> for a text broadcast.</p>"
-            "<footer>Only the primary owner and added owners can use this command.</footer>"
+            "<h1>📣 𝗕𝗥𝗢𝗔𝗗𝗖𝗔𝗦𝗧 𝗖𝗘𝗡𝗧𝗘𝗥</h1>"
+            "<p><b>✨ Keep Your Community Updated</b></p>"
+            "<hr/>"
+            "<table bordered striped>"
+            "<tr><th>🚀 ACTION</th><th>📌 HOW TO USE</th></tr>"
+            "<tr><td><b>📨 Message Copy</b></td><td>Reply to any message with <code>/broadcast</code> to forward a copy to all recipients.</td></tr>"
+            "<tr><td><b>✍️ Text Update</b></td><td>Send <code>/broadcast Your update</code> to broadcast a text message.</td></tr>"
+            "</table>"
+            "<p>🔐 <b>Access Control</b></p>"
+            "<p>Only the <b>Primary Owner</b> and <b>Added Owners</b> can use this command.</p>"
+            "<footer>🌟 Official updates delivered to your bot community.</footer>"
         )
         return
 
