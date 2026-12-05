@@ -1,0 +1,45 @@
+name: Deploy Mini App to GitHub Pages
+
+on:
+  push:
+    branches: [New-4]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Inject Railway URL into index.html
+        env:
+          RAILWAY_URL: ${{ secrets.RAILWAY_API_URL }}
+        run: |
+          sed -i "s|window.__RAILWAY_URL = \"\"|window.__RAILWAY_URL = \"${RAILWAY_URL}\"|g" miniapp/index.html
+          sed -i "s|window.__RAILWAY_URL || \"\"|\"${RAILWAY_URL}\" || window.__RAILWAY_URL|g" miniapp/index.html
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload only miniapp/ folder
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: "./miniapp"
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
