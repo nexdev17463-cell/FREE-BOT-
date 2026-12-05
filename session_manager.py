@@ -5,6 +5,8 @@ from config import API_ID, API_HASH, MONGO_URI
 from datetime import datetime, timezone
 import asyncio
 import logging
+import secrets
+import time
 
 _db = None
 
@@ -18,9 +20,6 @@ _AUTH_ERROR_TOKENS = frozenset({
 })
 
 # ── Frozen: account restricted but session key is VALID ─────────────────────
-# Telegram frozen accounts can still authorize but CANNOT perform actions.
-# Detection: try to send a message to Saved Messages ("me") — if that fails
-# with a ban/restriction error while is_user_authorized() = True → frozen.
 _FROZEN_MSG_TOKENS = frozenset({
     "account_frozen", "accountfrozen",
     "user_banned_in_channel", "banned_rights",
@@ -31,7 +30,7 @@ _FROZEN_MSG_TOKENS = frozenset({
     "account has been",
     "account_limited",
     "this account is currently limited",
-    "peer_flood",           # mass actions blocked; treat as frozen not error
+    "peer_flood",
     "you_blocked_user",
 })
 
@@ -42,17 +41,54 @@ _TRANSIENT_ERROR_TOKENS = frozenset({
     "cannot connect", "connectionerror", "oserror",
 })
 
+# ── In-memory view-token store: token → {phone, owner, expires_at} ──────────
+# TTL: 60 seconds.  Single-use: consumed on first valid lookup.
+_view_tokens: dict[str, dict] = {}
+_VIEW_TOKEN_TTL = 60  # seconds
+
+
+def _purge_expired_view_tokens():
+    now = time.monotonic()
+    expired = [k for k, v in _view_tokens.items() if v["expires_at"] < now]
+    for k in expired:
+        del _view_tokens[k]
+
+
+def create_view_token(phone: str, owner: int) -> str:
+    """
+    Create a secure single-use token that maps to a phone number.
+    Returns the token string (URL-safe, 32 hex chars).
+    Expires in 60 seconds.
+    """
+    _purge_expired_view_tokens()
+    token = secrets.token_hex(16)          # 32 hex chars, 128-bit entropy
+    _view_tokens[token] = {
+        "phone":      phone,
+        "owner":      owner,
+        "expires_at": time.monotonic() + _VIEW_TOKEN_TTL,
+    }
+    return token
+
+
+def consume_view_token(token: str) -> dict | None:
+    """
+    Validate and consume a view token.
+    Returns {"phone": ..., "owner": ...} on success, None if invalid/expired.
+    Single-use: the token is deleted after the first successful call.
+    """
+    _purge_expired_view_tokens()
+    entry = _view_tokens.pop(token, None)
+    if entry is None:
+        return None
+    if time.monotonic() > entry["expires_at"]:
+        return None
+    return {"phone": entry["phone"], "owner": entry["owner"]}
+
 
 def _classify_send_error(exc: Exception) -> str:
-    """
-    Classify an exception from send_message("me") or similar action.
-    Returns 'frozen' | 'expired' | 'error'.
-    'error' means transient / network — stored status should not change.
-    """
     cls = _classify_exc(exc)
     if cls in ("frozen", "expired"):
         return cls
-    # Extra string checks for account-restriction errors Telegram may return
     err = str(exc).lower()
     frozen_tokens_ext = (
         "peer_flood", "restricted", "banned", "frozen",
@@ -74,20 +110,14 @@ def _classify_send_error(exc: Exception) -> str:
 
 
 def _classify_exc(exc: Exception) -> str:
-    """
-    Returns 'expired' | 'frozen' | 'transient' for an exception.
-    Uses exception class name AND error message string.
-    """
     klass = type(exc).__name__.lower()
     msg   = str(exc).lower()
 
-    # Check by class name hierarchy
     for cls in type(exc).__mro__:
         n = cls.__name__.lower()
         if any(tok in n for tok in _AUTH_ERROR_TOKENS):
             return "expired"
 
-    # Check error message
     combined = klass + " " + msg
     if any(tok in combined for tok in _AUTH_ERROR_TOKENS):
         return "expired"
@@ -95,7 +125,7 @@ def _classify_exc(exc: Exception) -> str:
         return "frozen"
     if any(tok in combined for tok in _TRANSIENT_ERROR_TOKENS):
         return "transient"
-    return "transient"   # unknown → don't change status
+    return "transient"
 
 
 def is_authentication_error(exc: Exception) -> bool:
@@ -145,7 +175,6 @@ async def get_all_status_sessions() -> list[dict]:
 
 
 async def get_all_sessions() -> list[dict]:
-    """Return only genuinely active (not expired, not frozen) sessions."""
     return await get_db().sessions.find(
         {"active": True, "frozen": {"$ne": True}}
     ).to_list(length=None)
@@ -181,7 +210,6 @@ async def delete_session(phone: str, user_id: int) -> bool:
 
 
 async def delete_active_session_by_phone(phone: str) -> bool:
-    """Delete a matching active session regardless of which user owns it."""
     wanted = "".join(ch for ch in str(phone) if ch.isdigit())
     if not wanted:
         return False
@@ -292,21 +320,9 @@ async def build_client(sdata: dict):
     return build_telethon_client(sdata["session"])
 
 
-# ── Core: check one session status via SAVED MESSAGES ACTION ─────────────────
 async def check_session_status(sdata: dict) -> str:
     """
     Reliable frozen detection via Saved Messages action.
-
-    Strategy:
-      1. Connect the client.
-      2. Confirm the session key is valid (is_user_authorized / get_me).
-         → If this fails with an auth error → 'expired'
-      3. Try to send a message to 'me' (Saved Messages) and immediately delete it.
-         → If that succeeds  → 'active'
-         → If it fails with a ban/restriction/frozen error → 'frozen'
-         → If it fails with an auth error → 'expired'
-         → Anything else (network, flood, timeout) → 'error' (status unchanged)
-
     Returns one of: 'active' | 'frozen' | 'expired' | 'error'
     """
     client_type = sdata.get("client_type", "telethon")
@@ -315,9 +331,7 @@ async def check_session_status(sdata: dict) -> str:
         client = await build_client(sdata)
 
         if client_type == "pyrogram":
-            # ── Pyrogram path ─────────────────────────────────
             await client.start()
-            # Step 1: confirm auth
             try:
                 me = await client.get_me()
                 if me is None:
@@ -328,7 +342,6 @@ async def check_session_status(sdata: dict) -> str:
                 cls = _classify_exc(auth_exc)
                 return "expired" if cls == "expired" else "error"
 
-            # Step 2: send to Saved Messages and delete immediately
             try:
                 msg = await client.send_message("me", ".")
                 try:
@@ -342,10 +355,8 @@ async def check_session_status(sdata: dict) -> str:
                 return _classify_send_error(send_exc)
 
         else:
-            # ── Telethon path ─────────────────────────────────
             await client.connect()
 
-            # Step 1: confirm auth — Telethon get_me() makes a real network call
             try:
                 me = await client.get_me()
                 if me is None:
@@ -356,7 +367,6 @@ async def check_session_status(sdata: dict) -> str:
                 cls = _classify_exc(auth_exc)
                 return "expired" if cls in ("expired", "frozen") else "error"
 
-            # Step 2: send to Saved Messages and delete immediately
             try:
                 msg = await client.send_message("me", ".")
                 try:
@@ -370,7 +380,6 @@ async def check_session_status(sdata: dict) -> str:
                 return _classify_send_error(send_exc)
 
     except Exception as outer_exc:
-        # Connection-level or unexpected failure
         if client is not None:
             try:
                 if client_type == "pyrogram":
@@ -384,19 +393,10 @@ async def check_session_status(sdata: dict) -> str:
             return "expired"
         if cls == "frozen":
             return "frozen"
-        # For connection failures (OSError, asyncio timeouts, etc.) → error
-        # so the stored DB status is not changed
         return "error"
 
 
-# ── Batch refresh ────────────────────────────────────────────────────────────
 async def refresh_all_sessions(on_progress=None) -> dict:
-    """
-    Check active sessions + frozen sessions (to detect recovery).
-    Uses check_session_status() for every account — the ONLY reliable method
-    to detect frozen accounts (tries to send to Saved Messages).
-    Already-expired sessions are skipped (they're already marked).
-    """
     active_records = await get_db().sessions.find(
         {"active": True, "frozen": {"$ne": True}}
     ).to_list(length=None)
@@ -455,7 +455,7 @@ async def refresh_all_sessions(on_progress=None) -> dict:
             result["checked_ids"].append(phone)
             result["checked"] += 1
 
-        else:  # "error" — transient; leave DB status unchanged
+        else:
             result["errors"] += 1
             result["error_ids"].append(phone)
 
