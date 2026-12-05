@@ -425,7 +425,10 @@ def _start_host_timeout(uid: int, bot, chat_id: int, step_name: str):
 
 # ── /start ────────────────────────────────────────────────────────────────
 async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    await remember_user(update.effective_user)
+    await remember_user(
+        update.effective_user,
+        private_chat=bool(update.effective_chat and update.effective_chat.type == "private"),
+    )
 
     welcome_html = (
         "<h1>⭐ 𝗪𝗘𝗟𝗖𝗢𝗠𝗘 𝗧𝗢 𝗠𝗔𝗦𝗦 𝗥𝗘𝗣𝗢𝗥𝗧 ⭐  𝗕𝗢𝗧</h1>"
