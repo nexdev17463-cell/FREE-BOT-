@@ -976,6 +976,30 @@ async def edit_refresh_summary(ctx, chat_id: int, message_id: int, result: dict)
                 raise RuntimeError(data.get("description", "Rich summary edit failed"))
 
 
+def _join_leave_fallback_kb(kind: str) -> InlineKeyboardMarkup:
+    """Fallback VIEW controls for clients where rich table buttons are unavailable."""
+    if kind == "join":
+        rows = [
+            [btn("📌 Name · VIEW", "join_view:target_info"), btn("🆔 ID · VIEW", "join_view:target_info")],
+            [btn("🏷️ Type · VIEW", "join_view:target_info"), btn("👤 Username · VIEW", "join_view:target_info")],
+            [btn("🔗 Link · VIEW", "join_view:target_info"), btn("📲 ID Link · VIEW", "join_view:target_info")],
+            [btn("✅ Joined · VIEW", "join_view:joined"), btn("🔄 Already · VIEW", "join_view:already")],
+            [btn("📨 Request · VIEW", "join_view:request_sent"), btn("❌ Failed · VIEW", "join_view:failed")],
+            [btn("👥 Total · VIEW", "join_view:total")],
+            [btn("🔙 Back", "join_summary")],
+        ]
+    else:
+        rows = [
+            [btn("📌 Name · VIEW", "leave_view:target_info"), btn("🆔 ID · VIEW", "leave_view:target_info")],
+            [btn("🏷️ Type · VIEW", "leave_view:target_info"), btn("👤 Username · VIEW", "leave_view:target_info")],
+            [btn("🔗 Link · VIEW", "leave_view:target_info"), btn("📲 ID Link · VIEW", "leave_view:target_info")],
+            [btn("🟢 Leaved · VIEW", "leave_view:leaved"), btn("🟡 No Member · VIEW", "leave_view:no_member")],
+            [btn("🔴 Failed · VIEW", "leave_view:failed"), btn("📦 Total · VIEW", "leave_view:total")],
+            [btn("🔙 Back", "leave_summary")],
+        ]
+    return InlineKeyboardMarkup(rows)
+
+
 def _build_info_cells(info: dict, target: str, callback: str) -> list:
     """Build target info rows with a Status-style VIEW button in every DETAILS cell."""
     _TYPE_LABELS = {
@@ -1712,7 +1736,7 @@ async def _run_join_task(
         )
         await _rich_edit_by_id(
             ctx, chat_id, msg_id,
-            rich_done, main_menu_kb(),
+            rich_done, _join_leave_fallback_kb("join"),
             f"✅ Join done | 📦 {total} | ✅ {join_result['joined']} | ❌ {join_result['failed']}",
             main_menu_kb()
         )
@@ -1923,7 +1947,7 @@ async def _run_leave_task(
         )
         await _rich_edit_by_id(
             ctx, chat_id, msg_id,
-            rich_done, main_menu_kb(),
+            rich_done, _join_leave_fallback_kb("leave"),
             f"🚪 Leave done | 📦 {total} | 🟢 {leave_result['leaved']} | 🔴 {leave_result['failed']}",
             main_menu_kb()
         )
@@ -3761,7 +3785,7 @@ async def button_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         if data == "join_summary":
             try:
                 await edit_join_summary(ctx, message.chat_id, message.message_id,
-                                        cached["counts"], cached["total"], cached["target"])
+                                        cached["counts"], cached["total"], cached["target"], cached.get("target_info", {}))
             except Exception as exc:
                 logging.warning("Could not restore join summary: %s", exc)
                 await q.answer("Could not restore summary.", show_alert=True)
@@ -3846,7 +3870,7 @@ async def button_handler(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         if data == "leave_summary":
             try:
                 await edit_leave_summary(ctx, message.chat_id, message.message_id,
-                                         cached["counts"], cached["total"], cached["target"])
+                                         cached["counts"], cached["total"], cached["target"], cached.get("target_info", {}))
             except Exception as exc:
                 logging.warning("Could not restore leave summary: %s", exc)
                 await q.answer("Could not restore summary.", show_alert=True)
