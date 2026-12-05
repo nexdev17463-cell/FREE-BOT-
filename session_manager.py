@@ -24,9 +24,13 @@ _SPAMBOT_FROZEN_PATTERNS = (
     "your account has been blocked",
     "your account was banned",
     "your account is banned",
+    "your account banned",
+    "account banned",
     "your account has been banned",
     "your account was suspended",
     "your account is suspended",
+    "your account suspended",
+    "account suspended",
     "your account has been suspended",
     "your account is frozen",
     "your account has been frozen",
@@ -56,7 +60,7 @@ _TRANSIENT_ERROR_TOKENS = frozenset({
 
 def _classify_exc(exc: Exception) -> str:
     """
-    Returns 'expired' | 'frozen' | 'transient' for an exception.
+    Returns 'expired' or 'transient' for an exception.
     Uses exception class name AND error message string.
     """
     klass = type(exc).__name__.lower()
