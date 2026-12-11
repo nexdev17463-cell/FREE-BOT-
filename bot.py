@@ -844,6 +844,9 @@ async def help_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             "<tr><td><mark><b>/removeowner USER_ID</b></mark></td><td>Revoke owner access.</td></tr>"
             "<tr><td><mark><b>/removeownerall</b></mark></td><td>Remove all added owners (main owner only, requires confirm).</td></tr>"
             "<tr><td><mark><b>/broadcast</b></mark></td><td>Send an update to all users who started the bot and groups where the bot is present.</td></tr>"
+            "<tr><td><mark><b>/addjoinlink &lt;link&gt; [chat_id]</b></mark></td><td>Add a public or private force-join group/channel.</td></tr>"
+            "<tr><td><mark><b>/removeaddlink &lt;link&gt;</b></mark></td><td>Disable a force-join link.</td></tr>"
+            "<tr><td><mark><b>/joininfo</b></mark></td><td>View configured force-join links and their status.</td></tr>"
             "</table>"
         )
 
@@ -928,6 +931,9 @@ async def help_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 "<b>/addowner USER_ID</b> — Grant full owner access\n"
                 "<b>/removeowner USER_ID</b> — Revoke owner access\n"
                 "<b>/removeownerall</b> — Remove all added owners\n"
+                "<b>/addjoinlink &lt;link&gt; [chat_id]</b> — Add a force-join group/channel\n"
+                "<b>/removeaddlink &lt;link&gt;</b> — Disable a force-join link\n"
+                "<b>/joininfo</b> — View force-join links and status\n"
             )
         fallback += "\n<b>🔐 𝗔ᴄᴄᴇᴄ</b>\nOwner / Sudo: authorized bot operations."
         if update.callback_query:
