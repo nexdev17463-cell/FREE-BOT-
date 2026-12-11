@@ -492,7 +492,7 @@ def _parse_secret_join_links() -> list[dict]:
     """
     result = []
     raw = JOIN_LINK or ""
-    for item in re.split(r"[\r\n;,]+", raw):
+    for item in re.split(r"[;,\s]+", raw):
         item = item.strip()
         if not item:
             continue
@@ -729,7 +729,7 @@ async def removeaddlink_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "<h1>✅ LINK DISABLED</h1>"
         "<table bordered striped>"
         f"<tr><td>🔗 Link</td><td>{html.escape(link)}</td></tr>"
-        f"<tr><td>📂 Source</td><td>{'JOIN_LINK Secret' if source == 'secret' else 'MongoDB Added Link'}</td></tr>"
+        f"<tr><td>📂 Source</td><td>{'MongoDB + JOIN_LINK' if source == 'database+secret' else ('JOIN_LINK Secret' if source == 'secret' else 'MongoDB Added Link')}</td></tr>"
         "<tr><td>📌 Status</td><td>Removed from active force-join checks</td></tr>"
         "</table>"
         "<footer>Secret values are not changed in hosting settings; this link is suppressed by a MongoDB record.</footer>"
@@ -745,7 +745,7 @@ async def joininfo_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     records = await list_join_link_records()
     disabled_secret = {
         _normalize_join_link(row.get("link", ""))
-        for row in records if row.get("source") == "secret" and row.get("secret_disabled")
+        for row in records if row.get("secret_disabled")
     }
     rows = [
         "<h1>📚 FORCE-JOIN CONFIGURATION</h1>",
@@ -760,7 +760,7 @@ async def joininfo_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         rows.append(
             f"<tr><td>Secret</td><td>{html.escape(link)}</td>"
             f"<td>{html.escape(str(chat_ref))}</td>"
-            f"<td>{'🟢 ACTIVE' if active else '🔴 REMOVED'}</td></tr>"
+            f"<td>{'🟢 ACTIVE' if active and chat_ref != '—' else ('⚠️ CHAT ID REQUIRED' if active else '🔴 REMOVED')}</td></tr>"
         )
         count += 1
     for item in records:
