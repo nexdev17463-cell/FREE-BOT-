@@ -521,7 +521,7 @@ async def _get_force_join_targets() -> list[dict]:
     records = await list_join_link_records()
     disabled_secret = {
         _normalize_join_link(row.get("link", ""))
-        for row in records if row.get("source") == "secret" and row.get("secret_disabled")
+        for row in records if row.get("secret_disabled")
     }
     targets = []
     seen = set()
