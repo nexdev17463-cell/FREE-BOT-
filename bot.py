@@ -11,11 +11,12 @@ from aiohttp import web as aio_web
 from types import SimpleNamespace
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, BotCommand, WebAppInfo
 from telegram.ext import (
-    ApplicationBuilder, CommandHandler, CallbackQueryHandler, ChatMemberHandler,
+    ApplicationBuilder, ApplicationHandlerStop, CommandHandler, CallbackQueryHandler, ChatMemberHandler,
     MessageHandler, ConversationHandler, ContextTypes, filters
 )
 from telegram.constants import ParseMode
-from config import BOT_TOKEN, API_ID, API_HASH, OWNER_ID, OWNER_USERNAME, BOT_DOMAIN
+from config import BOT_TOKEN, API_ID, API_HASH, OWNER_ID, OWNER_USERNAME, BOT_DOMAIN, JOIN_LINK
+from join_manager import add_join_link, disable_join_link, list_join_link_records
 from session_manager import (
     save_session, get_all_sessions, delete_session,
     get_total_count, get_active_count, get_expired_count,
@@ -476,6 +477,316 @@ async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             "<i>Select an option to continue.</i>",
             reply_markup=keyboard,
         )
+
+
+
+
+# ── Force-join configuration and membership gate ───────────────────────────────
+def _normalize_join_link(link: str) -> str:
+    return (link or "").strip().rstrip("/")
+
+
+def _parse_secret_join_links() -> list[dict]:
+    """JOIN_LINK accepts comma/semicolon/newline-separated URLs.
+    Private entries use: invite_url|chat_id
+    """
+    result = []
+    raw = JOIN_LINK or ""
+    for item in re.split(r"[\r\n;,]+", raw):
+        item = item.strip()
+        if not item:
+            continue
+        if "|" in item:
+            link, chat_ref = item.split("|", 1)
+            chat_ref = chat_ref.strip()
+        else:
+            link, chat_ref = item, ""
+        link = _normalize_join_link(link)
+        if link:
+            result.append({"link": link, "chat_id": chat_ref, "source": "secret"})
+    return result
+
+
+def _public_chat_ref(link: str):
+    value = (link or "").strip()
+    if value.startswith("@"):
+        return value
+    match = re.match(r"^https?://(?:www\.)?(?:t\.me|telegram\.me)/([A-Za-z0-9_]{5,})(?:/.*)?$", value, re.I)
+    if match and not match.group(1).lower() in {"joinchat", "addstickers", "share", "proxy", "s"}:
+        return "@" + match.group(1)
+    return None
+
+
+async def _get_force_join_targets() -> list[dict]:
+    records = await list_join_link_records()
+    disabled_secret = {
+        _normalize_join_link(row.get("link", ""))
+        for row in records if row.get("source") == "secret" and row.get("secret_disabled")
+    }
+    targets = []
+    seen = set()
+
+    for row in _parse_secret_join_links():
+        link = row["link"]
+        if link in disabled_secret:
+            continue
+        chat_ref = row.get("chat_id") or _public_chat_ref(link)
+        key = (link, str(chat_ref or ""))
+        if key not in seen:
+            seen.add(key)
+            targets.append({
+                "link": link, "chat_id": chat_ref, "source": "secret",
+                "title": "Secret JOIN_LINK",
+            })
+
+    for row in records:
+        if row.get("source") != "added" or not row.get("active", False):
+            continue
+        link = _normalize_join_link(row.get("link", ""))
+        chat_ref = row.get("chat_id") or _public_chat_ref(link)
+        key = (link, str(chat_ref or ""))
+        if link and key not in seen:
+            seen.add(key)
+            targets.append({
+                "link": link, "chat_id": chat_ref, "source": "database",
+                "title": row.get("title") or "Added group/channel",
+            })
+    return targets
+
+
+async def _check_one_join_target(ctx: ContextTypes.DEFAULT_TYPE, target: dict,
+                                 user_id: int) -> tuple[bool, str]:
+    chat_ref = target.get("chat_id")
+    if not chat_ref:
+        return False, "CHAT ID REQUIRED"
+    try:
+        member = await ctx.bot.get_chat_member(chat_ref, user_id)
+        status = str(member.status).lower()
+        if status in ("creator", "administrator", "member"):
+            return True, "JOINED"
+        if status == "restricted" and bool(getattr(member, "is_member", False)):
+            return True, "JOINED"
+        return False, "NOT JOINED"
+    except Exception as exc:
+        logging.warning("Force-join check failed for %s: %s", chat_ref, exc)
+        return False, "BOT ACCESS / ADMIN REQUIRED"
+
+
+async def _force_join_results(ctx: ContextTypes.DEFAULT_TYPE, user_id: int):
+    targets = await _get_force_join_targets()
+    results = []
+    for target in targets:
+        joined, status = await _check_one_join_target(ctx, target, user_id)
+        results.append((target, joined, status))
+    return results
+
+
+def _force_join_keyboard(results: list) -> InlineKeyboardMarkup:
+    rows = []
+    for index, (target, _joined, _status) in enumerate(results, 1):
+        link = target.get("link")
+        if link:
+            rows.append([InlineKeyboardButton(
+                f"🔗 JOIN {index}", url=link, style="primary"
+            )])
+    rows.append([btn("🔄 VERIFY MEMBERSHIP", "forcejoin:verify")])
+    return InlineKeyboardMarkup(rows)
+
+
+async def _send_force_join_prompt(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
+                                  edit: bool = False):
+    user_id = update.effective_user.id
+    results = await _force_join_results(ctx, user_id)
+    rows = [
+        "<h1>🔐 MEMBERSHIP REQUIRED</h1>",
+        "<p>To unlock the bot, join every group/channel listed below, then tap <b>VERIFY MEMBERSHIP</b>.</p>",
+        "<table bordered striped>",
+        "<tr><th>#</th><th>GROUP / CHANNEL</th><th>STATUS</th></tr>",
+    ]
+    for index, (target, joined, status) in enumerate(results, 1):
+        title = html.escape(str(target.get("title") or f"Group {index}"))
+        rows.append(
+            f"<tr><td>{index}</td><td>{title}</td>"
+            f"<td>{'✅ JOINED' if joined else '⏳ ' + html.escape(status)}</td></tr>"
+        )
+    rows.append("</table>")
+    if not results:
+        rows.append("<p>⚠️ No valid join links are configured. Please contact the bot owner.</p>")
+    rows.append("<footer>All configured memberships are checked again when you verify.</footer>")
+    await send_rich_message(
+        update, ctx, "".join(rows),
+        _force_join_keyboard(results),
+        edit=edit and bool(update.callback_query),
+    )
+
+
+async def force_join_gate(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """Runs before regular handlers; prevents non-owners using the bot until joined."""
+    user = update.effective_user
+    chat = update.effective_chat
+    if not user or not chat or chat.type != "private":
+        return
+    if await is_any_owner(user.id):
+        return
+
+    query = update.callback_query
+    if query and query.data == "forcejoin:verify":
+        await query.answer()
+        results = await _force_join_results(ctx, user.id)
+        if results and all(joined for _target, joined, _status in results):
+            await start(update, ctx)
+        else:
+            await _send_force_join_prompt(update, ctx, edit=True)
+        raise ApplicationHandlerStop
+
+    results = await _force_join_results(ctx, user.id)
+    if not results or not all(joined for _target, joined, _status in results):
+        if query:
+            await query.answer("Join all required groups/channels first.", show_alert=True)
+            await _send_force_join_prompt(update, ctx, edit=True)
+        else:
+            await _send_force_join_prompt(update, ctx)
+        raise ApplicationHandlerStop
+
+
+async def addjoinlink_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    if not await is_any_owner(uid):
+        await send_access_denied(update, ctx)
+        return
+    if not ctx.args:
+        await send_rich_message(
+            update, ctx,
+            "<h1>➕ ADD FORCE-JOIN LINK</h1>"
+            "<p><code>/addjoinlink &lt;link&gt; [chat_id]</code></p>"
+            "<table bordered striped>"
+            "<tr><th>TYPE</th><th>USAGE</th></tr>"
+            "<tr><td>Public</td><td><code>/addjoinlink https://t.me/groupname</code></td></tr>"
+            "<tr><td>Private</td><td><code>/addjoinlink https://t.me/+invite -1001234567890</code></td></tr>"
+            "</table>"
+            "<footer>Private invite links require the group's numeric Chat ID. Add the bot to the group/channel first.</footer>"
+        )
+        return
+
+    link = _normalize_join_link(ctx.args[0])
+    chat_ref = ctx.args[1].strip() if len(ctx.args) > 1 else _public_chat_ref(link)
+    if not re.match(r"^https?://(?:www\.)?(?:t\.me|telegram\.me)/", link, re.I):
+        await send_rich_message(update, ctx, "<h2>❌ INVALID LINK</h2><p>Use a Telegram t.me invite or public link.</p>")
+        return
+    if not chat_ref:
+        await send_rich_message(
+            update, ctx,
+            "<h2>⚠️ PRIVATE CHAT ID REQUIRED</h2>"
+            "<p>Private invite links do not reveal the chat ID. Retry with:</p>"
+            "<p><code>/addjoinlink &lt;invite_link&gt; -1001234567890</code></p>"
+        )
+        return
+
+    try:
+        chat_obj = await ctx.bot.get_chat(chat_ref)
+        bot_member = await ctx.bot.get_chat_member(chat_obj.id, ctx.bot.id)
+        if str(bot_member.status).lower() in ("left", "kicked"):
+            raise RuntimeError("The bot is not a member of that group/channel.")
+        stored = await add_join_link(link, chat_obj.id, uid, chat_obj.title or chat_obj.username or "")
+        if not stored:
+            raise RuntimeError("MongoDB did not confirm the save.")
+        await send_rich_message(
+            update, ctx,
+            "<h1>✅ FORCE-JOIN LINK ADDED</h1>"
+            "<table bordered striped>"
+            f"<tr><td>📌 Chat</td><td><b>{html.escape(chat_obj.title or chat_obj.username or str(chat_obj.id))}</b></td></tr>"
+            f"<tr><td>🆔 Chat ID</td><td><code>{chat_obj.id}</code></td></tr>"
+            f"<tr><td>🔗 Link</td><td>{html.escape(link)}</td></tr>"
+            "<tr><td>💾 Storage</td><td>MongoDB</td></tr>"
+            "</table>"
+            "<footer>Membership verification is now enabled for this link.</footer>"
+        )
+    except Exception as exc:
+        await send_rich_message(
+            update, ctx,
+            "<h2>❌ COULD NOT ADD LINK</h2>"
+            f"<p>{html.escape(str(exc))}</p>"
+            "<footer>Confirm the bot is already in the target chat and has required permissions.</footer>"
+        )
+
+
+async def removeaddlink_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    if not await is_any_owner(uid):
+        await send_access_denied(update, ctx)
+        return
+    link = _normalize_join_link(" ".join(ctx.args))
+    if not link:
+        await send_rich_message(
+            update, ctx,
+            "<h1>🗑 REMOVE FORCE-JOIN LINK</h1>"
+            "<p>Usage: <code>/removeaddlink &lt;complete_link&gt;</code></p>"
+        )
+        return
+    source = await disable_join_link(link, uid)
+    await send_rich_message(
+        update, ctx,
+        "<h1>✅ LINK DISABLED</h1>"
+        "<table bordered striped>"
+        f"<tr><td>🔗 Link</td><td>{html.escape(link)}</td></tr>"
+        f"<tr><td>📂 Source</td><td>{'JOIN_LINK Secret' if source == 'secret' else 'MongoDB Added Link'}</td></tr>"
+        "<tr><td>📌 Status</td><td>Removed from active force-join checks</td></tr>"
+        "</table>"
+        "<footer>Secret values are not changed in hosting settings; this link is suppressed by a MongoDB record.</footer>"
+    )
+
+
+async def joininfo_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    if not await is_any_owner(uid):
+        await send_access_denied(update, ctx)
+        return
+
+    records = await list_join_link_records()
+    disabled_secret = {
+        _normalize_join_link(row.get("link", ""))
+        for row in records if row.get("source") == "secret" and row.get("secret_disabled")
+    }
+    rows = [
+        "<h1>📚 FORCE-JOIN CONFIGURATION</h1>",
+        "<table bordered striped>",
+        "<tr><th>SOURCE</th><th>LINK</th><th>CHAT ID</th><th>STATUS</th></tr>",
+    ]
+    count = 0
+    for item in _parse_secret_join_links():
+        link = item["link"]
+        chat_ref = item.get("chat_id") or _public_chat_ref(link) or "—"
+        active = link not in disabled_secret
+        rows.append(
+            f"<tr><td>Secret</td><td>{html.escape(link)}</td>"
+            f"<td>{html.escape(str(chat_ref))}</td>"
+            f"<td>{'🟢 ACTIVE' if active else '🔴 REMOVED'}</td></tr>"
+        )
+        count += 1
+    for item in records:
+        if item.get("source") == "added":
+            active = bool(item.get("active"))
+            rows.append(
+                f"<tr><td>MongoDB</td><td>{html.escape(str(item.get('link', '')))}</td>"
+                f"<td>{html.escape(str(item.get('chat_id', '—')))}</td>"
+                f"<td>{'🟢 ACTIVE' if active else '🔴 REMOVED'}</td></tr>"
+            )
+            count += 1
+        elif item.get("source") == "secret" and item.get("secret_disabled") and item.get("link") not in {
+            row["link"] for row in _parse_secret_join_links()
+        }:
+            rows.append(
+                f"<tr><td>Secret override</td><td>{html.escape(str(item.get('link', '')))}</td>"
+                f"<td>—</td><td>🔴 REMOVED</td></tr>"
+            )
+            count += 1
+    rows.append("</table>")
+    rows.append(
+        f"<p><b>Total entries:</b> {count}</p>"
+        "<footer>Use /addjoinlink to add a link and /removeaddlink to disable one.</footer>"
+    )
+    await send_rich_message(update, ctx, "".join(rows))
+
 
 
 # ── /help ────────────────────────────────────────────────────────────────
@@ -5416,6 +5727,11 @@ def main():
         allow_reentry=True,
     )
 
+    app.add_handler(MessageHandler(filters.ALL, force_join_gate), group=-1)
+    app.add_handler(CallbackQueryHandler(force_join_gate), group=-1)
+    app.add_handler(CommandHandler("addjoinlink", addjoinlink_cmd))
+    app.add_handler(CommandHandler("removeaddlink", removeaddlink_cmd))
+    app.add_handler(CommandHandler("joininfo", joininfo_cmd))
     app.add_handler(CommandHandler("start",          start))
     app.add_handler(CommandHandler("status",         status_cmd))
     app.add_handler(CommandHandler("refresh",        refresh_cmd))
@@ -5453,6 +5769,9 @@ def main():
 
         await app.bot.set_my_commands([
             BotCommand("start",          "Open the bot menu"),
+            BotCommand("addjoinlink",    "Add a force-join group/channel"),
+            BotCommand("removeaddlink",  "Remove a force-join link"),
+            BotCommand("joininfo",      "View force-join links and status"),
             BotCommand("host",           "Connect your Telegram account"),
             BotCommand("addsession",     "Add a session via string"),
             BotCommand("cancel",         "Cancel the current setup"),
