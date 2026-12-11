@@ -9,7 +9,7 @@ import os
 import base64
 from aiohttp import web as aio_web
 from types import SimpleNamespace
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, BotCommand, MenuButtonCommands, WebAppInfo
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, BotCommand, BotCommandScopeAllPrivateChats, MenuButtonCommands, WebAppInfo
 from telegram.ext import (
     ApplicationBuilder, ApplicationHandlerStop, CommandHandler, CallbackQueryHandler, ChatMemberHandler,
     MessageHandler, ConversationHandler, ContextTypes, filters
@@ -430,6 +430,17 @@ async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         update.effective_user,
         private_chat=bool(update.effective_chat and update.effective_chat.type == "private"),
     )
+
+    # Re-apply the commands menu for this private chat. This overrides any
+    # chat-specific menu-button setting previously configured for this user.
+    if update.effective_chat and update.effective_chat.type == "private":
+        try:
+            await ctx.bot.set_chat_menu_button(
+                chat_id=update.effective_chat.id,
+                menu_button=MenuButtonCommands(),
+            )
+        except Exception:
+            logging.exception("Could not set the commands menu for chat %s", update.effective_chat.id)
 
     welcome_html = (
         "<h1>⭐ 𝗪𝗘𝗟𝗖𝗢𝗠𝗘 𝗧𝗢 𝗠𝗔𝗦𝗦 𝗥𝗘𝗣𝗢𝗥𝗧 ⭐  𝗕𝗢𝗧</h1>"
@@ -5773,7 +5784,7 @@ def main():
         asyncio.create_task(_background_hourly_refresh())
         logging.info("Background hourly refresh task started.")
 
-        await app.bot.set_my_commands([
+        commands = [
             BotCommand("start",          "🚀 Open Bot Menu"),
             BotCommand("host",           "🔐 Connect Telegram Account"),
             BotCommand("addsession",     "⚡ Add Session"),
@@ -5799,9 +5810,22 @@ def main():
             BotCommand("addjoinlink",    "➕ Add Force-Join Link"),
             BotCommand("removeaddlink",  "➖ Remove Force-Join Link"),
             BotCommand("joininfo",       "🔗 View Force-Join Links"),
-        ])
-        # Show Telegram's native command menu button beside the message input.
+        ]
+
+        # Register the complete list for every private chat, not just the
+        # default command scope. This overrides stale BotFather/private scopes.
+        await app.bot.set_my_commands(commands, scope=BotCommandScopeAllPrivateChats())
+        await app.bot.set_my_commands(commands)
+
+        # Explicitly select the native Telegram command-list menu globally.
         await app.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
+        registered = await app.bot.get_my_commands(scope=BotCommandScopeAllPrivateChats())
+        menu_button = await app.bot.get_chat_menu_button()
+        logging.info(
+            "Telegram menu configured: %d private commands; menu button type=%s",
+            len(registered),
+            getattr(menu_button, "type", "unknown"),
+        )
 
     app.post_init = on_startup
 
