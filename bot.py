@@ -633,14 +633,14 @@ async def force_join_gate(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if query and query.data == "forcejoin:verify":
         await query.answer()
         results = await _force_join_results(ctx, user.id)
-        if results and all(joined for _target, joined, _status in results):
+        if not results or all(joined for _target, joined, _status in results):
             await start(update, ctx)
         else:
             await _send_force_join_prompt(update, ctx, edit=True)
         raise ApplicationHandlerStop
 
     results = await _force_join_results(ctx, user.id)
-    if not results or not all(joined for _target, joined, _status in results):
+    if results and not all(joined for _target, joined, _status in results):
         if query:
             await query.answer("Join all required groups/channels first.", show_alert=True)
             await _send_force_join_prompt(update, ctx, edit=True)
