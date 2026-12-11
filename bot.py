@@ -9,7 +9,7 @@ import os
 import base64
 from aiohttp import web as aio_web
 from types import SimpleNamespace
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, BotCommand, WebAppInfo
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, BotCommand, MenuButtonCommands, WebAppInfo
 from telegram.ext import (
     ApplicationBuilder, ApplicationHandlerStop, CommandHandler, CallbackQueryHandler, ChatMemberHandler,
     MessageHandler, ConversationHandler, ContextTypes, filters
@@ -5800,6 +5800,8 @@ def main():
             BotCommand("removeaddlink",  "➖ Remove Force-Join Link"),
             BotCommand("joininfo",       "🔗 View Force-Join Links"),
         ])
+        # Show Telegram's native command menu button beside the message input.
+        await app.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
 
     app.post_init = on_startup
 
