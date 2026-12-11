@@ -36,26 +36,19 @@ async def add_join_link(link: str, chat_id: int | str, actor_id: int,
 
 
 async def disable_join_link(link: str, actor_id: int) -> str:
-    """Disable a DB link or suppress a matching JOIN_LINK secret entry."""
+    """Disable a DB link and suppress the same URL if it also comes from JOIN_LINK."""
     current = await _collection().find_one({"link": link})
-    if current and current.get("source") == "added":
-        await _collection().update_one(
-            {"link": link},
-            {"$set": {"active": False, "removed_by": int(actor_id)}},
-        )
-        return "database"
-
     await _collection().update_one(
         {"link": link},
         {
             "$set": {
                 "link": link,
-                "source": "secret",
                 "secret_disabled": True,
                 "active": False,
                 "removed_by": int(actor_id),
-            }
+            },
+            "$setOnInsert": {"source": "secret"},
         },
         upsert=True,
     )
-    return "secret"
+    return "database+secret" if current and current.get("source") == "added" else "secret"
