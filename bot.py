@@ -5843,6 +5843,11 @@ def main():
 
         async with app:
             await app.initialize()
+            # This project uses a manual Application lifecycle, so PTB does
+            # not invoke app.post_init automatically (unlike run_polling()).
+            # Call the startup hook explicitly to register Telegram commands,
+            # configure the native command menu, and start background tasks.
+            await on_startup(app)
             await app.start()
             await app.updater.start_polling(allowed_updates=Update.ALL_TYPES)
             await asyncio.Event().wait()
